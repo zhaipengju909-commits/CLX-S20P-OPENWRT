@@ -16,6 +16,10 @@ on:
         description: "Stop after .config checks (fast test, no firmware)"
         type: boolean
         default: false
+      all_kmods:
+        description: "Build every kernel module as an installable package (CONFIG_ALL_KMODS)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,6 +32,7 @@ jobs:
       BASE_REPO: chasey-dev/immortalwrt-mt798x-rebase
       BASE_BRANCH: "25.12"
       UPSTREAM_REF: ${{ inputs.upstream_ref }}
+      ALL_KMODS: ${{ inputs.all_kmods }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -266,6 +271,7 @@ jobs:
           CFG
           # MediaTek SDK Wi-Fi + hnat symbols (device profile, mt_wifi, hnat, turboacc-mtk); taken from Lucx's S20P config
           cat "$GITHUB_WORKSPACE/immortalwrt/mtk-wifi-hnat.config" >> .config
+          if [ "$ALL_KMODS" = "true" ]; then echo "CONFIG_ALL_KMODS=y" >> .config; fi
           set +e
           make defconfig > /tmp/defconfig.log 2>&1
           rc=$?
@@ -369,10 +375,12 @@ jobs:
           BUILD="b${{ github.run_number }}"
           UP="$(git -C immortalwrt rev-parse --short=8 HEAD)"
           DATE="$(date -u +%Y%m%d)"
-          NAME="CLX-S20P-ImmortalWrt-25.12-${BUILD}-${DATE}-${UP}"
+          SUF=""; [ "$ALL_KMODS" = "true" ] && SUF="-allkmods"
+          NAME="CLX-S20P-ImmortalWrt-25.12-${BUILD}${SUF}-${DATE}-${UP}"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           echo "BUILD=$BUILD" >> "$GITHUB_ENV"
           echo "UP=$UP" >> "$GITHUB_ENV"
+          echo "SUF=$SUF" >> "$GITHUB_ENV"
           mkdir -p out
           T=immortalwrt/bin/targets/mediatek/filogic
           ls "$T"
@@ -413,6 +421,7 @@ jobs:
         if: ${{ !inputs.config_only }}
         run: |
           TAG="$NAME"
+          if [ "$ALL_KMODS" = "true" ]; then KMODS_NOTE="Every kernel module is also built as an installable package (CONFIG_ALL_KMODS=y), see the packages archive / 所有内核模块都编成了可安装的包，见 packages 压缩包"; else KMODS_NOTE="NOT every kernel module is built as a package in this variant (CONFIG_ALL_KMODS off) / 这个变体没有把所有内核模块都编成包"; fi
           cat > notes.md <<NOTES
           ## CLX S20P - ImmortalWrt base (experimental)
 
@@ -429,7 +438,7 @@ jobs:
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image. Unlike the official build NOT every kernel module is built as a package (CONFIG_ALL_KMODS is off on this base for now) / 和官方那版不同，这一版暂时没有把所有内核模块都编成包
+          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image. $KMODS_NOTE
           - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
           - Wi-Fi: the closed-source driver is included; the first-boot script tries to switch all radios/interfaces off so there is no open Wi-Fi by default. Whether that worked on a real device is not verified / 内置闭源 Wi-Fi 驱动；首次开机脚本会把所有无线设备和接口关掉，避免默认出现无密码 Wi-Fi。在真机上有没有生效还没验证
           - Time zone Asia/Shanghai is set; the package feeds are NOT redirected to a third-party mirror / 已设置时区；软件源没有被改到第三方镜像
@@ -440,7 +449,7 @@ jobs:
           ok=0
           for i in 1 2 3; do
             if gh release create "$TAG" out/* --target "${{ github.sha }}" --prerelease \
-                 --title "CLX S20P ImmortalWrt 25.12 $BUILD (experimental, not verified on hardware)" \
+                 --title "CLX S20P ImmortalWrt 25.12 $BUILD$SUF (experimental, not verified on hardware)" \
                  --notes-file notes.md; then ok=1; break; fi
             echo "release create failed (attempt $i/3); retrying in 30 s"; sleep 30
           done
