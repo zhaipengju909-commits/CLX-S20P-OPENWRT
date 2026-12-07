@@ -1,7 +1,7 @@
 name: Build CLX S20P (ImmortalWrt base)
 
 # Same plugins, defaults and first-boot scripts as build.yml, but on a different base system:
-#   chasey-dev/immortalwrt-mt798x-rebase, branch 25.12 (ImmortalWrt + MediaTek SDK: mt_wifi Wi-Fi, hnat hardware NAT).
+#   chasey-dev/immortalwrt-mt798x-rebase, branch 25.12 (ImmortalWrt + MediaTek SDK: hnat hardware NAT). Built WITHOUT Wi-Fi.
 # That is the upstream that LucxXxifer/clx-s20p-firmware builds on. The board definition (clx_s20p) is already in that tree.
 # build.yml (official OpenWrt base) is left untouched.
 
@@ -16,10 +16,6 @@ on:
         description: "Stop after .config checks (fast test, no firmware)"
         type: boolean
         default: false
-      all_kmods:
-        description: "Build every kernel module as an installable package (CONFIG_ALL_KMODS)"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -32,7 +28,6 @@ jobs:
       BASE_REPO: chasey-dev/immortalwrt-mt798x-rebase
       BASE_BRANCH: "25.12"
       UPSTREAM_REF: ${{ inputs.upstream_ref }}
-      ALL_KMODS: ${{ inputs.all_kmods }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -190,13 +185,10 @@ jobs:
           # CLX S20P (MT7986A / 2GiB / eMMC) -- ImmortalWrt (chasey-dev mt798x rebase), our plugin list
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
-          CONFIG_TARGET_MULTI_PROFILE=y
-          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
-          CONFIG_TARGET_ALL_PROFILES=n
           # initramfs (RAM-boot test image) is kept as a workflow artifact, not published in the release
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_FEED_video=n
-          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_clx_s20p=y
+          CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y
 
           # Compiler cache: restored/saved by the workflow around the Build step
           CONFIG_DEVEL=y
@@ -243,7 +235,11 @@ jobs:
           CONFIG_PACKAGE_luci-theme-aurora=y
           CONFIG_PACKAGE_luci-app-aurora-config=y
 
-          # Storage / M.2 / USB
+          # Storage / M.2 NVMe / eMMC / USB
+          CONFIG_PACKAGE_kmod-nvme=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-f2fs=y
+          CONFIG_PACKAGE_kmod-fs-vfat=y
           CONFIG_PACKAGE_block-mount=y
           CONFIG_PACKAGE_kmod-usb-storage=y
           CONFIG_PACKAGE_kmod-usb-storage-uas=y
@@ -270,19 +266,11 @@ jobs:
           CONFIG_PACKAGE_kmod-netlink-diag=y
           CONFIG_PACKAGE_kmod-nft-tproxy=y
           CFG
-          # MediaTek SDK Wi-Fi + hnat symbols (device profile, mt_wifi, hnat, turboacc-mtk); taken from Lucx's S20P config
-          cat "$GITHUB_WORKSPACE/base-immortalwrt/mtk-wifi-hnat.config" >> .config
-          if [ "$ALL_KMODS" = "true" ]; then
-            echo "CONFIG_ALL_KMODS=y" >> .config
-            # The base adds these two pressure-sensor drivers by patch without a preset value; with all kmods on,
-            # the kernel config then stops and asks. This router has no such sensor, so leave them out.
-            echo "# CONFIG_ZTS8032 is not set" >> target/linux/generic/config-6.12
-            echo "# CONFIG_ZTS8232 is not set" >> target/linux/generic/config-6.12
-            # kmod-ptp makes the PTP core a module while the Ethernet driver that calls it is built in.
-            # This patch keeps the driver as in the normal variant (no PTP hardware clock).
-            cp "$GITHUB_WORKSPACE/base-immortalwrt/999-zzz-mtk-eth-ptp-reachable.patch" target/linux/mediatek/patches-6.12/
-            python3 "$GITHUB_WORKSPACE/base-immortalwrt/allkmods-prepare.py"
-          fi
+          # MediaTek hnat + turboacc-mtk; taken from Lucx's S20P config
+          cat "$GITHUB_WORKSPACE/base-immortalwrt/mtk-hnat.config" >> .config
+          # No Wi-Fi in this build: give the S20P the same removal list the base uses for its Wi-Fi-less S20M
+          python3 "$GITHUB_WORKSPACE/base-immortalwrt/s20p-no-wifi.py"
+          rm -rf tmp   # device package lists are cached there; make defconfig must rescan them
           set +e
           make defconfig > /tmp/defconfig.log 2>&1
           rc=$?
@@ -290,10 +278,10 @@ jobs:
           echo "make defconfig exit code: $rc"
           grep -v -E 'recursive dependency|kbuild|kconfig-language|Kconfig recursive|^$' /tmp/defconfig.log | tail -n 30 || true
           echo "--- selected key symbols ---"
-          grep -E 'DEVICE_clx_s20p|^CONFIG_PACKAGE_luci=|^CONFIG_TARGET_(mediatek|BOARD)|mediatek_hnat|kmod-mt_wifi' .config || true
+          grep -E 'DEVICE_clx_s20p|^CONFIG_PACKAGE_luci=|^CONFIG_TARGET_(mediatek|BOARD)|mediatek_hnat|kmod-mt_wifi|kmod-nvme|wpad' .config || true
           fail=0
           chk() { grep -q "$1" .config || { echo "CHECK FAILED: $1"; fail=1; }; }
-          chk '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_clx_s20p=y'
+          chk '^CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y'
           chk '^CONFIG_PACKAGE_luci=y'
           chk '^CONFIG_PACKAGE_conntrack=y'
           chk '^CONFIG_KERNEL_MEMCG=y'
@@ -301,6 +289,8 @@ jobs:
           chk '^CONFIG_PACKAGE_kmod-mediatek_hnat=y'
           chk '^CONFIG_PACKAGE_luci-app-turboacc-mtk=y'
           chk '^CONFIG_PACKAGE_kmod-nft-fullcone=y'
+          chk '^CONFIG_PACKAGE_kmod-nvme=y'
+          if grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|kmod-conninfra|kmod-warp|wpad-openssl|luci-app-mtwifi-cfg)=y' .config; then echo "CHECK FAILED: Wi-Fi packages still selected"; fail=1; fi
           [ "$fail" = 0 ] || exit 1
           # Report leftover patch rejects; do not fail the build yet
           if find . -name '*.rej' -print -quit | grep -q .; then
@@ -308,7 +298,7 @@ jobs:
             find . -name '*.rej' | head -20
           fi
           # Third-party plugins are best effort: report what was dropped, but do not fail the build
-          for p in luci-app-store luci-app-quickstart luci-app-mini-diskmanager luci-theme-aurora luci-app-aurora-config luci-app-ttyd luci-app-samba4 luci-compat kmod-nft-fullcone openssh-sftp-server kmod-tun kmod-nf-conntrack-netlink kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy coreutils-nohup luci-app-turboacc-mtk luci-app-nlbwmon luci-app-autoreboot luci-app-emmc-health mmc-utils samba4-server conntrack kmod-mt_wifi kmod-mediatek_hnat; do
+          for p in luci-app-store luci-app-quickstart luci-app-mini-diskmanager luci-theme-aurora luci-app-aurora-config luci-app-ttyd luci-app-samba4 luci-compat kmod-nft-fullcone openssh-sftp-server kmod-tun kmod-nf-conntrack-netlink kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy coreutils-nohup luci-app-turboacc-mtk luci-app-nlbwmon luci-app-autoreboot luci-app-emmc-health mmc-utils samba4-server conntrack kmod-mediatek_hnat kmod-nvme kmod-fs-ext4 kmod-fs-f2fs kmod-fs-vfat kmod-usb3 kmod-mmc e2fsprogs automount; do
             if grep -q "^CONFIG_PACKAGE_$p=y" .config; then echo "plugin ok: $p"; else echo "PLUGIN DROPPED: $p"; fi
           done
           for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-upnp-zh-cn luci-i18n-samba4-zh-cn luci-i18n-nlbwmon-zh-cn luci-i18n-autoreboot-zh-cn; do
@@ -335,13 +325,7 @@ jobs:
         env:
           CCACHE_MAXSIZE: 3G
         run: |
-          if [ "$ALL_KMODS" = "true" ]; then
-            # IGNORE_ERRORS=m: an optional package (not part of the image) that fails does not stop the build
-            set -o pipefail
-            { make -j"$(nproc)" IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m; } 2>&1 | tee "$GITHUB_WORKSPACE/build-allkmods.log"
-          else
-            make -j"$(nproc)" || make -j1 V=s
-          fi
+          make -j"$(nproc)" || make -j1 V=s
 
       - name: Compiler cache statistics
         if: ${{ always() && !cancelled() && !inputs.config_only }}
@@ -380,7 +364,8 @@ jobs:
           [ -x "$R/usr/sbin/podman-setup" ] && sh -n "$R/usr/sbin/podman-setup" && echo "verify ok: podman-setup in image" || echo "VERIFY FAILED: podman-setup"
           grep -q 'rmem_max=524288' "$R/etc/sysctl.d/99-clx-s20p.conf" 2>/dev/null && echo "verify ok: sysctl netlink buffer cap in image" || echo "VERIFY FAILED: sysctl rmem_max file"
           [ -x "$R/usr/sbin/smbd" ] && echo "verify ok: samba (smbd) in image" || echo "VERIFY FAILED: smbd"
-          ls "$R"/lib/modules/*/mt_wifi.ko >/dev/null 2>&1 && echo "verify ok: mt_wifi module in image" || echo "VERIFY FAILED: mt_wifi module"
+          ls "$R"/lib/modules/*/nvme.ko >/dev/null 2>&1 && echo "verify ok: nvme module in image" || { echo "VERIFY FAILED: nvme module"; exit 1; }
+          if ls "$R"/lib/modules/*/mt_wifi.ko >/dev/null 2>&1 || [ -x "$R/usr/sbin/hostapd" ]; then echo "VERIFY FAILED: Wi-Fi still in image"; exit 1; else echo "verify ok: no Wi-Fi driver or access-point daemon in image"; fi
           KC="$(ls immortalwrt/build_dir/target-*/linux-mediatek_filogic/linux-*/.config 2>/dev/null | head -1)"
           grep -q '^CONFIG_MEMCG=y' "$KC" && echo "verify ok: kernel has CONFIG_MEMCG" || echo "VERIFY FAILED: kernel CONFIG_MEMCG"
           grep -E "flow_offloading|fullcone" "$R/etc/config/firewall" | tr -s '\t ' ' ' | head -6 || true
@@ -392,7 +377,7 @@ jobs:
           BUILD="b${{ github.run_number }}"
           UP="$(git -C immortalwrt rev-parse --short=8 HEAD)"
           DATE="$(date -u +%Y%m%d)"
-          SUF=""; [ "$ALL_KMODS" = "true" ] && SUF="-allkmods"
+          SUF="-nowifi"
           NAME="CLX-S20P-ImmortalWrt-25.12-${BUILD}${SUF}-${DATE}-${UP}"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
           echo "BUILD=$BUILD" >> "$GITHUB_ENV"
@@ -402,24 +387,10 @@ jobs:
           T=immortalwrt/bin/targets/mediatek/filogic
           ls "$T"
           cp "$T"/*clx_s20p*sysupgrade.bin "out/${NAME}-sysupgrade.bin"
-          # multi-profile builds write one manifest named after the subtarget, not after the device
+          # the image's package list
           cp "$T"/*.manifest "out/${NAME}.manifest"
           cp upstream-commit.txt out/
           cp immortalwrt/.config "out/${NAME}.config"
-          if [ "$ALL_KMODS" = "true" ]; then
-            SKIP="out/${NAME}-skipped.txt"
-            : > "$SKIP"
-            if [ -s immortalwrt/missing-modules.txt ]; then
-              for p in $(awk '{print $1}' immortalwrt/missing-modules.txt | sort -u); do
-                if grep -q "^$p " "$T"/*.manifest; then echo "ERROR: $p is part of the image but its module file is missing"; exit 1; fi
-                find "$T/packages" -name "$p-[0-9]*.apk" -delete
-                echo "$p: module file not produced by this base, package removed" >> "$SKIP"
-              done
-            fi
-            grep -aoE 'ERROR: [^ ]+ failed to build' build-allkmods.log | sed 's/^ERROR: //' | sort -u >> "$SKIP" || true
-            [ -s "$SKIP" ] || echo "none" > "$SKIP"
-            echo "--- skipped ---"; cat "$SKIP"
-          fi
           tar -C "$T" -I 'zstd -T0 -10' -cf "out/${NAME}-packages.tar.zst" packages
           (cd out && sha256sum "${NAME}-sysupgrade.bin" > "${NAME}.sha256")
           mkdir -p ram
@@ -453,7 +424,6 @@ jobs:
         if: ${{ !inputs.config_only }}
         run: |
           TAG="$NAME"
-          if [ "$ALL_KMODS" = "true" ]; then KMODS_NOTE="Kernel modules are also built as installable packages (CONFIG_ALL_KMODS=y), see the packages archive. Any that could not be built are listed in the -skipped.txt file (the package index may still name them) / 内核模块编成了可安装的包，见 packages 压缩包；编不出来的列在 -skipped.txt 里（软件包索引里可能仍有它们的名字）"; else KMODS_NOTE="NOT every kernel module is built as a package in this variant (CONFIG_ALL_KMODS off) / 这个变体没有把所有内核模块都编成包"; fi
           cat > notes.md <<NOTES
           ## CLX S20P - ImmortalWrt base (experimental)
 
@@ -461,18 +431,18 @@ jobs:
 
           - Base system / 底座: ImmortalWrt with the MediaTek SDK, from https://github.com/chasey-dev/immortalwrt-mt798x-rebase , branch 25.12, commit $(cut -d' ' -f1 upstream-commit.txt) (full line in upstream-commit.txt)
           - ImmortalWrt: https://github.com/immortalwrt/immortalwrt , OpenWrt: https://github.com/openwrt/openwrt
-          - The S20P board definition, closed-source MediaTek Wi-Fi (mt_wifi) and hardware NAT (hnat) settings were taken from the work of https://github.com/LucxXxifer/clx-s20p-firmware (GPL-3.0), which builds on the same base / S20P 机型定义、联发科闭源 Wi-Fi 和硬件 NAT 配置参考了 LucxXxifer/clx-s20p-firmware，它用的是同一个底座
+          - The S20P board definition and MediaTek hardware NAT (hnat) settings were taken from the work of https://github.com/LucxXxifer/clx-s20p-firmware (GPL-3.0), which builds on the same base / S20P 机型定义和联发科硬件 NAT 配置参考了 LucxXxifer/clx-s20p-firmware，它用的是同一个底座
           - Plugins, first-boot defaults, LAN address 192.168.2.1 and the password policy are this repository's own (same as the official-OpenWrt build) / 插件、首次开机默认设置、LAN 地址 192.168.2.1 和密码设置是本仓库自己的（和官方 OpenWrt 那版相同）
           - Why this exists: the official-OpenWrt build uses the mainline Ethernet driver and nftables hardware flow offloading; this build uses the MediaTek SDK driver and hnat instead / 为什么有这一版：官方 OpenWrt 那版用主线以太网驱动和 nftables 硬件流量卸载，这一版改用联发科 SDK 驱动和 hnat
 
-          **Status / 状态: NOT verified on hardware yet / 尚未在硬件上验证.** This image was only built by CI; booting, PPPoE, hnat, full-cone NAT and Wi-Fi are untested. Flashing may leave the device unusable. Use at your own risk, only if you can recover the device (U-Boot / serial). No warranty. / 这个镜像只是 CI 构建出来的，启动、PPPoE、hnat、全锥 NAT、Wi-Fi 都还没测过。刷机可能导致设备无法启动，风险自负，请先备份并确认有恢复手段（U-Boot / 串口）。不提供任何担保。
+          **Status / 状态: NOT verified on hardware yet / 尚未在硬件上验证.** This image was only built by CI; booting, PPPoE, hnat, full-cone NAT and NVMe are untested. Flashing may leave the device unusable. Use at your own risk, only if you can recover the device (U-Boot / serial). No warranty. / 这个镜像只是 CI 构建出来的，启动、PPPoE、hnat、全锥 NAT、NVMe 都还没测过。刷机可能导致设备无法启动，风险自负，请先备份并确认有恢复手段（U-Boot / 串口）。不提供任何担保。
 
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image. $KMODS_NOTE
+          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image, as are NVMe (kmod-nvme), ext4/f2fs/vfat and USB storage
           - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
-          - Wi-Fi: the closed-source driver is included; the first-boot script tries to switch all radios/interfaces off so there is no open Wi-Fi by default. Whether that worked on a real device is not verified / 内置闭源 Wi-Fi 驱动；首次开机脚本会把所有无线设备和接口关掉，避免默认出现无密码 Wi-Fi。在真机上有没有生效还没验证
+          - NO Wi-Fi: this build contains no Wi-Fi driver; use it only as a wired router (with separate access points) / 本版不带 Wi-Fi：固件里没有无线驱动，只适合当有线路由器用（无线交给单独的 AP）
           - Time zone Asia/Shanghai is set; the package feeds are NOT redirected to a third-party mirror / 已设置时区；软件源没有被改到第三方镜像
           - Flash with sysupgrade WITHOUT keeping settings / 刷机时不要勾选"保留配置"
           - Not affiliated with ImmortalWrt, OpenWrt, CLX, Super Gateway or any plugin author. Not an official release.
@@ -481,7 +451,7 @@ jobs:
           ok=0
           for i in 1 2 3; do
             if gh release create "$TAG" out/* --target "${{ github.sha }}" --prerelease \
-                 --title "CLX S20P ImmortalWrt 25.12 $BUILD$SUF (experimental, not verified on hardware)" \
+                 --title "CLX S20P ImmortalWrt 25.12 $BUILD no-WiFi (experimental, not verified on hardware)" \
                  --notes-file notes.md; then ok=1; break; fi
             echo "release create failed (attempt $i/3); retrying in 30 s"; sleep 30
           done
