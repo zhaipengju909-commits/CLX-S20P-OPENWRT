@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs once, after 99-clx-s20p-defaults.
+# Runs once and must run LAST: the fastnet/linkease uci-defaults (names without a number) sort after 9x- files.
 
 # Default theme: Argon
 if [ -d /www/luci-static/argon ]; then
@@ -13,5 +13,11 @@ fi
 if grep -q '^/dev/mmcblk0p7 /mnt/mmcblk0p7 ' /proc/mounts; then
 	umount /mnt/mmcblk0p7 && rmdir /mnt/mmcblk0p7 && block mount
 fi
+
+# FastNet and LinkEase add an ACCEPT rule from WAN (tcp 3200 / 8897) when they are installed: keep them off.
+for r in fastnet linkease; do
+	uci -q get firewall.$r >/dev/null && uci -q set firewall.$r.enabled=0
+done
+uci -q commit firewall
 
 exit 0
