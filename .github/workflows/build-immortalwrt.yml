@@ -281,6 +281,7 @@ jobs:
             # kmod-ptp makes the PTP core a module while the Ethernet driver that calls it is built in.
             # This patch keeps the driver as in the normal variant (no PTP hardware clock).
             cp "$GITHUB_WORKSPACE/base-immortalwrt/999-zzz-mtk-eth-ptp-reachable.patch" target/linux/mediatek/patches-6.12/
+            python3 "$GITHUB_WORKSPACE/base-immortalwrt/allkmods-prepare.py"
           fi
           set +e
           make defconfig > /tmp/defconfig.log 2>&1
@@ -334,7 +335,13 @@ jobs:
         env:
           CCACHE_MAXSIZE: 3G
         run: |
-          make -j"$(nproc)" || make -j1 V=s
+          if [ "$ALL_KMODS" = "true" ]; then
+            # IGNORE_ERRORS=m: an optional package (not part of the image) that fails does not stop the build
+            set -o pipefail
+            { make -j"$(nproc)" IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m; } 2>&1 | tee "$GITHUB_WORKSPACE/build-allkmods.log"
+          else
+            make -j"$(nproc)" || make -j1 V=s
+          fi
 
       - name: Compiler cache statistics
         if: ${{ always() && !cancelled() && !inputs.config_only }}
@@ -399,6 +406,20 @@ jobs:
           cp "$T"/*.manifest "out/${NAME}.manifest"
           cp upstream-commit.txt out/
           cp immortalwrt/.config "out/${NAME}.config"
+          if [ "$ALL_KMODS" = "true" ]; then
+            SKIP="out/${NAME}-skipped.txt"
+            : > "$SKIP"
+            if [ -s immortalwrt/missing-modules.txt ]; then
+              for p in $(awk '{print $1}' immortalwrt/missing-modules.txt | sort -u); do
+                if grep -q "^$p " "$T"/*.manifest; then echo "ERROR: $p is part of the image but its module file is missing"; exit 1; fi
+                find "$T/packages" -name "$p-[0-9]*.apk" -delete
+                echo "$p: module file not produced by this base, package removed" >> "$SKIP"
+              done
+            fi
+            grep -aoE 'ERROR: [^ ]+ failed to build' build-allkmods.log | sed 's/^ERROR: //' | sort -u >> "$SKIP" || true
+            [ -s "$SKIP" ] || echo "none" > "$SKIP"
+            echo "--- skipped ---"; cat "$SKIP"
+          fi
           tar -C "$T" -I 'zstd -T0 -10' -cf "out/${NAME}-packages.tar.zst" packages
           (cd out && sha256sum "${NAME}-sysupgrade.bin" > "${NAME}.sha256")
           mkdir -p ram
@@ -432,7 +453,7 @@ jobs:
         if: ${{ !inputs.config_only }}
         run: |
           TAG="$NAME"
-          if [ "$ALL_KMODS" = "true" ]; then KMODS_NOTE="Every kernel module is also built as an installable package (CONFIG_ALL_KMODS=y), see the packages archive / 所有内核模块都编成了可安装的包，见 packages 压缩包"; else KMODS_NOTE="NOT every kernel module is built as a package in this variant (CONFIG_ALL_KMODS off) / 这个变体没有把所有内核模块都编成包"; fi
+          if [ "$ALL_KMODS" = "true" ]; then KMODS_NOTE="Kernel modules are also built as installable packages (CONFIG_ALL_KMODS=y), see the packages archive. Any that could not be built are listed in the -skipped.txt file (the package index may still name them) / 内核模块编成了可安装的包，见 packages 压缩包；编不出来的列在 -skipped.txt 里（软件包索引里可能仍有它们的名字）"; else KMODS_NOTE="NOT every kernel module is built as a package in this variant (CONFIG_ALL_KMODS off) / 这个变体没有把所有内核模块都编成包"; fi
           cat > notes.md <<NOTES
           ## CLX S20P - ImmortalWrt base (experimental)
 
