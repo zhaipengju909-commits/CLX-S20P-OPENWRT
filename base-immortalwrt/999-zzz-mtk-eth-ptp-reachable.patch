@@ -1,0 +1,22 @@
+From: CLX S20P build
+Subject: [PATCH] mtk_eth_ptp: link when the PTP core is a module
+
+Only used by the all-kmods variant, where kmod-ptp sets PTP_1588_CLOCK=m.
+
+--- a/drivers/net/ethernet/mediatek/mtk_eth_ptp.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_ptp.c
+@@ -12,6 +12,14 @@
+ #include <linux/ptp_classify.h>
+ 
+ #include "mtk_eth_soc.h"
++
++/* PTP core built as a module cannot be called from this built-in driver:
++ * behave as when CONFIG_PTP_1588_CLOCK is off (no PHC), like the header stubs.
++ */
++#if !IS_REACHABLE(CONFIG_PTP_1588_CLOCK)
++#define ptp_clock_register(info, parent) ((struct ptp_clock *)NULL)
++#define ptp_clock_unregister(ptp) do { } while (0)
++#endif
+ 
+ /* Values for the messageType field */
+ #define SYNC			0x0

@@ -278,6 +278,9 @@ jobs:
             # the kernel config then stops and asks. This router has no such sensor, so leave them out.
             echo "# CONFIG_ZTS8032 is not set" >> target/linux/generic/config-6.12
             echo "# CONFIG_ZTS8232 is not set" >> target/linux/generic/config-6.12
+            # kmod-ptp makes the PTP core a module while the Ethernet driver that calls it is built in.
+            # This patch keeps the driver as in the normal variant (no PTP hardware clock).
+            cp "$GITHUB_WORKSPACE/base-immortalwrt/999-zzz-mtk-eth-ptp-reachable.patch" target/linux/mediatek/patches-6.12/
           fi
           set +e
           make defconfig > /tmp/defconfig.log 2>&1
