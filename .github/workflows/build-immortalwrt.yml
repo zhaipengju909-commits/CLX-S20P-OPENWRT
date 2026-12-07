@@ -196,6 +196,15 @@ jobs:
           for a in luci-app-systools luci-app-uugamebooster; do cp -r $a/po/zh-cn $a/po/zh_Hans; done
           # empty helper package that app-meta-aria2 depends on
           cp -r "$GITHUB_WORKSPACE/base-immortalwrt/aria2-entry-deps" .
+          # speedtestcli: upstream download URL is dead, use the official Ookla file (SHA512 as listed by Gentoo)
+          rm -rf speedtestcli && cp -r "$GITHUB_WORKSPACE/base-immortalwrt/speedtestcli" .
+          mkdir -p ../../dl
+          curl -fsSL --retry 3 -o ../../dl/ookla-speedtest-1.2.0-linux-aarch64.tgz https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-aarch64.tgz
+          echo "d7b78428220b84eac345594a500a76211dcbd19ffc9e399642a2e1506494433f9b6e596828bb5387275b0e1d38eada78af8183cefafa2ed1d93bfecdc366e569  ../../dl/ookla-speedtest-1.2.0-linux-aarch64.tgz" | sha512sum -c -
+          # Rust: the prebuilt LLVM of this Rust release is no longer on ci-artifacts.rust-lang.org (404), build it from source
+          RM=../../feeds/packages/lang/rust/Makefile
+          sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RM"
+          grep -q -- "--set=llvm.download-ci-llvm=false" "$RM" || { echo "ERROR: rust llvm patch did not apply"; exit 1; }
           # Drop leftover patch rejects / backups that third-party sources carry
           find . \( -name '*.rej' -o -name '*.orig' \) -print -delete
           ls
@@ -409,7 +418,16 @@ jobs:
         env:
           CCACHE_MAXSIZE: 3G
         run: |
-          make -j"$(nproc)" || make -j1 V=s
+          # keep going after a failed package so that one run shows every problem; per-package logs go to logs/
+          make -j"$(nproc)" IGNORE_ERRORS="n m y" BUILD_LOG=1 || make -j1 V=s BUILD_LOG=1
+
+      - name: Show logs of failed packages
+        if: ${{ always() && !cancelled() && !inputs.config_only }}
+        working-directory: immortalwrt
+        run: |
+          df -h . | tail -1
+          [ -d logs ] || exit 0
+          grep -rlE '(make\[[0-9]+\]: \*\*\*|ERROR:)' logs --include='*compile.txt' --include='*download.txt' | head -15 | while read -r f; do echo "=================== $f"; tail -60 "$f"; done
 
       - name: Compiler cache statistics
         if: ${{ always() && !cancelled() && !inputs.config_only }}
@@ -530,7 +548,7 @@ jobs:
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools, Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号. The WAN firewall rules that FastNet (tcp 3200) and LinkEase (tcp 8897) add are switched off / 易有云和 FastNet 自带的外网放行规则默认关闭
+          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools (includes the official Ookla speedtest CLI, subject to Ookla's licence), Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号. The WAN firewall rules that FastNet (tcp 3200) and LinkEase (tcp 8897) add are switched off / 易有云和 FastNet 自带的外网放行规则默认关闭
           - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
           - NO Wi-Fi: this build contains no Wi-Fi driver; use it only as a wired router (with separate access points) / 本版不带 Wi-Fi：固件里没有无线驱动，只适合当有线路由器用（无线交给单独的 AP）
           - Time zone Asia/Shanghai and Chinese NTP servers are set; default-settings-chn is removed so the package feeds stay on downloads.immortalwrt.org / 已设置时区和国内对时服务器；去掉了会把软件源改到第三方镜像的 default-settings-chn
