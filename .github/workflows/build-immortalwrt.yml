@@ -61,7 +61,8 @@ jobs:
       - name: Fetch the base system (chasey-dev/immortalwrt-mt798x-rebase)
         run: |
           set -euo pipefail
-          mkdir immortalwrt && cd immortalwrt
+          mkdir immortalwrt
+          cd immortalwrt
           git init -q
           git remote add origin "https://github.com/$BASE_REPO.git"
           git fetch -q --depth 1 origin "$UPSTREAM_REF"
@@ -116,8 +117,8 @@ jobs:
           # Defaults shared with the official-OpenWrt build (data partition p7, UPnP, dropbear on LAN, WAN rules, apk arch)
           cp "$GITHUB_WORKSPACE/files/etc/uci-defaults/99-clx-s20p-defaults" files/etc/uci-defaults/
           # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off)
-          cp "$GITHUB_WORKSPACE/immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
-          cp "$GITHUB_WORKSPACE/immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
           chmod 755 files/etc/uci-defaults/*
           cp "$GITHUB_WORKSPACE/files/usr/sbin/podman-setup" files/usr/sbin/
           chmod 755 files/usr/sbin/podman-setup
@@ -270,7 +271,7 @@ jobs:
           CONFIG_PACKAGE_kmod-nft-tproxy=y
           CFG
           # MediaTek SDK Wi-Fi + hnat symbols (device profile, mt_wifi, hnat, turboacc-mtk); taken from Lucx's S20P config
-          cat "$GITHUB_WORKSPACE/immortalwrt/mtk-wifi-hnat.config" >> .config
+          cat "$GITHUB_WORKSPACE/base-immortalwrt/mtk-wifi-hnat.config" >> .config
           if [ "$ALL_KMODS" = "true" ]; then echo "CONFIG_ALL_KMODS=y" >> .config; fi
           set +e
           make defconfig > /tmp/defconfig.log 2>&1

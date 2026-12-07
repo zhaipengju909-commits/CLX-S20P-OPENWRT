@@ -10,8 +10,8 @@
 **ImmortalWrt 版说明：**
 
 - 为什么做：官方 OpenWrt 版使用主线以太网驱动加 nftables 硬件流量卸载；ImmortalWrt 版换成联发科 SDK 驱动加 hnat，作为对照和备选。**这一版目前只有 CI 构建，没有在硬件上验证过。**
-- 底座和 S20P 机型定义来自上面的 chasey-dev 仓库（它承接 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) 和 OpenWrt）。MediaTek Wi-Fi 与 hnat 的配置符号参考了 [LucxXxifer/clx-s20p-firmware](https://github.com/LucxXxifer/clx-s20p-firmware)（GPL-3.0，它用的是同一个底座），文件见 `immortalwrt/mtk-wifi-hnat.config`，文件头有出处。没有复制 Lucx 的构建框架。
-- 本仓库自己的部分：插件清单、首次开机默认设置（`files/`、`immortalwrt/files/`）、LAN 地址 192.168.2.1 与默认密码策略、构建工作流。
+- 底座和 S20P 机型定义来自上面的 chasey-dev 仓库（它承接 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) 和 OpenWrt）。MediaTek Wi-Fi 与 hnat 的配置符号参考了 [LucxXxifer/clx-s20p-firmware](https://github.com/LucxXxifer/clx-s20p-firmware)（GPL-3.0，它用的是同一个底座），文件见 `base-immortalwrt/mtk-wifi-hnat.config`，文件头有出处。没有复制 Lucx 的构建框架。
+- 本仓库自己的部分：插件清单、首次开机默认设置（`files/`、`base-immortalwrt/files/`）、LAN 地址 192.168.2.1 与默认密码策略、构建工作流。
 - 和官方 OpenWrt 版的区别：用 `luci-app-turboacc-mtk`（联发科 hnat）代替 nftables 硬件卸载，首次开机脚本会把 nftables 流量卸载关闭；全锥 NAT 用底座自带的支持，不再打 `fullcone/` 里的补丁；暂时没有 `CONFIG_ALL_KMODS`；Wi-Fi 为联发科闭源驱动，首次开机脚本尝试关闭所有无线接口，**这一点没有在真机上验证**。
 
 > **练手项目。已在 1 台 CLX S20P 真机上验证:能开机、能拨号上网、有 IPv6、2.4G/5G Wi-Fi 能起 AP(见第四节)。仍可能有没发现的问题。刷机有变砖风险,后果自负。**
