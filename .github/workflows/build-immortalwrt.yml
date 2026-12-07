@@ -386,7 +386,8 @@ jobs:
           T=immortalwrt/bin/targets/mediatek/filogic
           ls "$T"
           cp "$T"/*clx_s20p*sysupgrade.bin "out/${NAME}-sysupgrade.bin"
-          cp "$T"/*clx_s20p*.manifest "out/${NAME}.manifest"
+          # multi-profile builds write one manifest named after the subtarget, not after the device
+          cp "$T"/*.manifest "out/${NAME}.manifest"
           cp upstream-commit.txt out/
           cp immortalwrt/.config "out/${NAME}.config"
           tar -C "$T" -I 'zstd -T0 -10' -cf "out/${NAME}-packages.tar.zst" packages
