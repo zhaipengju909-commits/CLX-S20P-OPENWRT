@@ -114,7 +114,7 @@ jobs:
           # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off)
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
-          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-clx-s20p-immortalwrt-final" files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/zz-clx-s20p-final" files/etc/uci-defaults/
           chmod 755 files/etc/uci-defaults/*
           cp "$GITHUB_WORKSPACE/files/usr/sbin/podman-setup" files/usr/sbin/
           chmod 755 files/usr/sbin/podman-setup
@@ -192,6 +192,8 @@ jobs:
           mkdir -p app-meta/applications && cp _meta/meta.mk app-meta/
           for d in aria2 fastnet linkease systools uugamebooster; do cp -r _meta/applications/app-meta-$d app-meta/applications/; done
           rm -rf _nas _nasl _act _isp _meta
+          # these two ship Chinese translations only under the old folder name po/zh-cn, which luci.mk does not read
+          for a in luci-app-systools luci-app-uugamebooster; do cp -r $a/po/zh-cn $a/po/zh_Hans; done
           # empty helper package that app-meta-aria2 depends on
           cp -r "$GITHUB_WORKSPACE/base-immortalwrt/aria2-entry-deps" .
           # Drop leftover patch rejects / backups that third-party sources carry
@@ -454,7 +456,8 @@ jobs:
           miss=0; for p in luci-app-passwall2 luci-i18n-passwall2-zh-cn xray-core sing-box chinadns-ng geoview v2ray-geoip v2ray-geosite tcping v2ray-plugin simple-obfs-client shadowsocks-rust-sslocal shadowsocks-rust-ssserver shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir shadowsocksr-libev-ssr-server uugamebooster luci-app-uugamebooster luci-i18n-uugamebooster-zh-cn aria2 ariang luci-app-aria2 luci-i18n-aria2-zh-cn aria2-entry-deps fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease linkease-runtime-transition luci-app-linkease luci-i18n-linkease-zh-cn luci-app-systools luci-i18n-systools-zh-cn speedtestcli app-meta-aria2 app-meta-fastnet app-meta-linkease app-meta-systools app-meta-uugamebooster podman unzip zoneinfo-core zoneinfo-simple luci-theme-argon; do grep -q "^$p " "$M" || { echo "VERIFY FAILED: $p not in image"; miss=1; }; done
           [ "$miss" = 0 ] && echo 'verify ok: all listed plugins are in the image'
           if grep -rq 'vsean' "$R/etc" || grep -q '^default-settings-chn ' "$M"; then echo 'VERIFY FAILED: third-party mirror setting in image'; else echo 'verify ok: package feeds not redirected'; fi
-          [ -d "$R/www/luci-static/argon" ] && [ -s "$R/etc/uci-defaults/99-clx-s20p-immortalwrt-final" ] && echo 'verify ok: argon theme + final first-boot script' || echo 'VERIFY FAILED: argon theme or final script'
+          [ -d "$R/www/luci-static/argon" ] && [ -s "$R/etc/uci-defaults/zz-clx-s20p-final" ] && echo 'verify ok: argon theme + final first-boot script' || echo 'VERIFY FAILED: argon theme or final script'
+          grep -q 'firewall.$r.enabled=0' "$R/etc/uci-defaults/zz-clx-s20p-final" && [ -s "$R/etc/uci-defaults/fastnet" ] && [ -s "$R/etc/uci-defaults/linkease-fw" ] && echo 'verify ok: WAN rules of fastnet/linkease are switched off on first boot' || echo 'VERIFY FAILED: fastnet/linkease WAN rule handling'
           grep -E "flow_offloading|fullcone" "$R/etc/config/firewall" | tr -s '\t ' ' ' | head -6 || true
 
       - name: Collect artifacts
@@ -527,7 +530,7 @@ jobs:
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools, Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号
+          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools, Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号. The WAN firewall rules that FastNet (tcp 3200) and LinkEase (tcp 8897) add are switched off / 易有云和 FastNet 自带的外网放行规则默认关闭
           - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
           - NO Wi-Fi: this build contains no Wi-Fi driver; use it only as a wired router (with separate access points) / 本版不带 Wi-Fi：固件里没有无线驱动，只适合当有线路由器用（无线交给单独的 AP）
           - Time zone Asia/Shanghai and Chinese NTP servers are set; default-settings-chn is removed so the package feeds stay on downloads.immortalwrt.org / 已设置时区和国内对时服务器；去掉了会把软件源改到第三方镜像的 default-settings-chn
