@@ -114,6 +114,7 @@ jobs:
           # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off)
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-clx-s20p-immortalwrt-final" files/etc/uci-defaults/
           chmod 755 files/etc/uci-defaults/*
           cp "$GITHUB_WORKSPACE/files/usr/sbin/podman-setup" files/usr/sbin/
           chmod 755 files/usr/sbin/podman-setup
@@ -169,6 +170,30 @@ jobs:
           pin https://github.com/adminchenyu/eMMC-Health.git f17cbea85ebcb9071b659ac7bafd2c56a9de7b3c luci-app-emmc-health /Makefile /htdocs /root
           sed -i 's/ +luci-js-deps//' luci-app-emmc-health/Makefile
           grep -q 'luci-js-deps' luci-app-emmc-health/Makefile && { echo "ERROR: emmc-health luci-js-deps patch did not apply"; exit 1; }
+          # PassWall2 (the version in use on the author's router) and its proxy cores
+          pin https://github.com/Openwrt-Passwall/openwrt-passwall2.git 24baf7cffdb34272adb8f8b31d6ad901596c3f61 _pw2
+          cp -r _pw2/luci-app-passwall2 . && rm -rf _pw2
+          pin https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git 009e8168cbbe1262f6cb65a385a28c9b1d82ae66 _pwp
+          for d in chinadns-ng geoview shadowsocks-rust shadowsocksr-libev simple-obfs sing-box tcping v2ray-geodata v2ray-plugin xray-core; do
+            rm -rf ../feeds/packages/$d ../../feeds/packages/net/$d   # use this source instead of the feed copy
+            cp -r _pwp/$d .
+          done
+          rm -rf _pwp
+          # LinkEase, FastNet, system tools, UU booster, and the iStore 'installed app' entries
+          pin https://github.com/linkease/nas-packages.git 0ab76485a991cccd7fa04a6bfe101ecf4aaff239 _nas
+          for d in linkease linkease-app-entry linkease-common-bin linkease-runtime-transition; do cp -r _nas/network/services/$d .; done
+          pin https://github.com/linkease/nas-packages-luci.git 4b5cec731597b60b9644635ca72983655d2aa58f _nasl
+          for d in luci-app-linkease luci-lib-iform luci-lib-linkeaseauth luci-lib-linkeasefile; do cp -r _nasl/luci/$d .; done
+          pin https://github.com/linkease/openwrt-app-actions.git c1270be50be1e0ddda7572e882572664990e567c _act
+          for d in fastnet luci-app-fastnet luci-app-systools speedtestcli; do cp -r _act/applications/$d .; done
+          pin https://github.com/linkease/istore-packages.git dc60ee0b25f01dbc0a072f4a5ed1a944f7c3c053 _isp
+          cp -r _isp/uugamebooster _isp/luci-app-uugamebooster .
+          pin https://github.com/linkease/openwrt-app-meta.git 99397a69613fcc97f6861b98cb457ef5d391f424 _meta
+          mkdir -p app-meta/applications && cp _meta/meta.mk app-meta/
+          for d in aria2 fastnet linkease systools uugamebooster; do cp -r _meta/applications/app-meta-$d app-meta/applications/; done
+          rm -rf _nas _nasl _act _isp _meta
+          # empty helper package that app-meta-aria2 depends on
+          cp -r "$GITHUB_WORKSPACE/base-immortalwrt/aria2-entry-deps" .
           # Drop leftover patch rejects / backups that third-party sources carry
           find . \( -name '*.rej' -o -name '*.orig' \) -print -delete
           ls
@@ -185,8 +210,7 @@ jobs:
           # CLX S20P (MT7986A / 2GiB / eMMC) -- ImmortalWrt (chasey-dev mt798x rebase), our plugin list
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
-          # initramfs (RAM-boot test image) is kept as a workflow artifact, not published in the release
-          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          # no initramfs image in this variant
           CONFIG_FEED_video=n
           CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y
 
@@ -196,6 +220,7 @@ jobs:
 
           # LuCI: stock Bootstrap + Aurora theme, Chinese language packs
           CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_default-settings=y
           CONFIG_PACKAGE_luci-ssl=y
           CONFIG_PACKAGE_luci-theme-bootstrap=y
           CONFIG_LUCI_LANG_zh_Hans=y
@@ -223,7 +248,62 @@ jobs:
           CONFIG_PACKAGE_luci-app-emmc-health=y
           CONFIG_PACKAGE_mmc-utils=y
 
-          # Containers: Podman/Docker are NOT built here; the kernel provides memory cgroup and veth
+          # Plugins in use on the author's router, and the Argon theme
+          CONFIG_PACKAGE_luci-app-passwall2=y
+          CONFIG_PACKAGE_luci-i18n-passwall2-zh-cn=y
+          CONFIG_PACKAGE_xray-core=y
+          CONFIG_PACKAGE_sing-box=y
+          CONFIG_PACKAGE_chinadns-ng=y
+          CONFIG_PACKAGE_geoview=y
+          CONFIG_PACKAGE_v2ray-geoip=y
+          CONFIG_PACKAGE_v2ray-geosite=y
+          CONFIG_PACKAGE_tcping=y
+          CONFIG_PACKAGE_v2ray-plugin=y
+          CONFIG_PACKAGE_simple-obfs-client=y
+          CONFIG_PACKAGE_shadowsocks-rust-sslocal=y
+          CONFIG_PACKAGE_shadowsocks-rust-ssserver=y
+          CONFIG_PACKAGE_shadowsocksr-libev-ssr-local=y
+          CONFIG_PACKAGE_shadowsocksr-libev-ssr-redir=y
+          CONFIG_PACKAGE_shadowsocksr-libev-ssr-server=y
+          CONFIG_PACKAGE_uugamebooster=y
+          CONFIG_PACKAGE_luci-app-uugamebooster=y
+          CONFIG_PACKAGE_luci-i18n-uugamebooster-zh-cn=y
+          CONFIG_PACKAGE_aria2=y
+          CONFIG_PACKAGE_ariang=y
+          CONFIG_PACKAGE_luci-app-aria2=y
+          CONFIG_PACKAGE_luci-i18n-aria2-zh-cn=y
+          CONFIG_PACKAGE_aria2-entry-deps=y
+          CONFIG_PACKAGE_fastnet=y
+          CONFIG_PACKAGE_luci-app-fastnet=y
+          CONFIG_PACKAGE_luci-i18n-fastnet-zh-cn=y
+          CONFIG_PACKAGE_linkease=y
+          CONFIG_PACKAGE_linkease-runtime-transition=y
+          CONFIG_PACKAGE_luci-app-linkease=y
+          CONFIG_PACKAGE_luci-i18n-linkease-zh-cn=y
+          CONFIG_PACKAGE_luci-app-systools=y
+          CONFIG_PACKAGE_luci-i18n-systools-zh-cn=y
+          CONFIG_PACKAGE_speedtestcli=y
+          CONFIG_PACKAGE_app-meta-aria2=y
+          CONFIG_PACKAGE_app-meta-fastnet=y
+          CONFIG_PACKAGE_app-meta-linkease=y
+          CONFIG_PACKAGE_app-meta-systools=y
+          CONFIG_PACKAGE_app-meta-uugamebooster=y
+          CONFIG_PACKAGE_podman=y
+          CONFIG_PACKAGE_unzip=y
+          CONFIG_PACKAGE_zoneinfo-core=y
+          CONFIG_PACKAGE_zoneinfo-simple=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-app-passwall2_Basic_Core_All=y
+          CONFIG_PACKAGE_luci-app-passwall2_Nftables_Transparent_Proxy=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Haproxy=n
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Simple_Obfs=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Shadowsocks_Rust_Client=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Shadowsocks_Rust_Server=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_ShadowsocksR_Libev_Client=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_ShadowsocksR_Libev_Server=y
+          CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_V2ray_Plugin=y
+
+          # Containers: kernel support (memory cgroup, veth)
           CONFIG_KERNEL_MEMCG=y
           CONFIG_PACKAGE_kmod-veth=y
 
@@ -291,6 +371,8 @@ jobs:
           chk '^CONFIG_PACKAGE_kmod-nft-fullcone=y'
           chk '^CONFIG_PACKAGE_kmod-nvme=y'
           if grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|kmod-conninfra|kmod-warp|wpad-openssl|luci-app-mtwifi-cfg)=y' .config; then echo "CHECK FAILED: Wi-Fi packages still selected"; fail=1; fi
+          for p in default-settings luci-app-passwall2 luci-i18n-passwall2-zh-cn xray-core sing-box chinadns-ng geoview v2ray-geoip v2ray-geosite tcping v2ray-plugin simple-obfs-client shadowsocks-rust-sslocal shadowsocks-rust-ssserver shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir shadowsocksr-libev-ssr-server uugamebooster luci-app-uugamebooster luci-i18n-uugamebooster-zh-cn aria2 ariang luci-app-aria2 luci-i18n-aria2-zh-cn aria2-entry-deps fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease linkease-runtime-transition luci-app-linkease luci-i18n-linkease-zh-cn luci-app-systools luci-i18n-systools-zh-cn speedtestcli app-meta-aria2 app-meta-fastnet app-meta-linkease app-meta-systools app-meta-uugamebooster podman unzip zoneinfo-core zoneinfo-simple luci-theme-argon; do chk "^CONFIG_PACKAGE_$p=y"; done
+          if grep -q '^CONFIG_PACKAGE_default-settings-chn=y' .config; then echo 'CHECK FAILED: default-settings-chn (third-party package mirror) still selected'; fail=1; fi
           [ "$fail" = 0 ] || exit 1
           # Report leftover patch rejects; do not fail the build yet
           if find . -name '*.rej' -print -quit | grep -q .; then
@@ -368,6 +450,11 @@ jobs:
           if ls "$R"/lib/modules/*/mt_wifi.ko >/dev/null 2>&1 || [ -x "$R/usr/sbin/hostapd" ]; then echo "VERIFY FAILED: Wi-Fi still in image"; exit 1; else echo "verify ok: no Wi-Fi driver or access-point daemon in image"; fi
           KC="$(ls immortalwrt/build_dir/target-*/linux-mediatek_filogic/linux-*/.config 2>/dev/null | head -1)"
           grep -q '^CONFIG_MEMCG=y' "$KC" && echo "verify ok: kernel has CONFIG_MEMCG" || echo "VERIFY FAILED: kernel CONFIG_MEMCG"
+          M="$(ls immortalwrt/bin/targets/mediatek/filogic/*.manifest | head -1)"
+          miss=0; for p in luci-app-passwall2 luci-i18n-passwall2-zh-cn xray-core sing-box chinadns-ng geoview v2ray-geoip v2ray-geosite tcping v2ray-plugin simple-obfs-client shadowsocks-rust-sslocal shadowsocks-rust-ssserver shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir shadowsocksr-libev-ssr-server uugamebooster luci-app-uugamebooster luci-i18n-uugamebooster-zh-cn aria2 ariang luci-app-aria2 luci-i18n-aria2-zh-cn aria2-entry-deps fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease linkease-runtime-transition luci-app-linkease luci-i18n-linkease-zh-cn luci-app-systools luci-i18n-systools-zh-cn speedtestcli app-meta-aria2 app-meta-fastnet app-meta-linkease app-meta-systools app-meta-uugamebooster podman unzip zoneinfo-core zoneinfo-simple luci-theme-argon; do grep -q "^$p " "$M" || { echo "VERIFY FAILED: $p not in image"; miss=1; }; done
+          [ "$miss" = 0 ] && echo 'verify ok: all listed plugins are in the image'
+          if grep -rq 'vsean' "$R/etc" || grep -q '^default-settings-chn ' "$M"; then echo 'VERIFY FAILED: third-party mirror setting in image'; else echo 'verify ok: package feeds not redirected'; fi
+          [ -d "$R/www/luci-static/argon" ] && [ -s "$R/etc/uci-defaults/99-clx-s20p-immortalwrt-final" ] && echo 'verify ok: argon theme + final first-boot script' || echo 'VERIFY FAILED: argon theme or final script'
           grep -E "flow_offloading|fullcone" "$R/etc/config/firewall" | tr -s '\t ' ' ' | head -6 || true
 
       - name: Collect artifacts
@@ -440,10 +527,10 @@ jobs:
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image, as are NVMe (kmod-nvme), ext4/f2fs/vfat and USB storage
+          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools, Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号
           - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
           - NO Wi-Fi: this build contains no Wi-Fi driver; use it only as a wired router (with separate access points) / 本版不带 Wi-Fi：固件里没有无线驱动，只适合当有线路由器用（无线交给单独的 AP）
-          - Time zone Asia/Shanghai is set; the package feeds are NOT redirected to a third-party mirror / 已设置时区；软件源没有被改到第三方镜像
+          - Time zone Asia/Shanghai and Chinese NTP servers are set; default-settings-chn is removed so the package feeds stay on downloads.immortalwrt.org / 已设置时区和国内对时服务器；去掉了会把软件源改到第三方镜像的 default-settings-chn
           - Flash with sysupgrade WITHOUT keeping settings / 刷机时不要勾选"保留配置"
           - Not affiliated with ImmortalWrt, OpenWrt, CLX, Super Gateway or any plugin author. Not an official release.
           NOTES

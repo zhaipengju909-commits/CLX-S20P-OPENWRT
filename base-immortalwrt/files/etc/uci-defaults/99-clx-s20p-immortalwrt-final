@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs once, after 99-clx-s20p-defaults.
+
+# Default theme: Argon
+if [ -d /www/luci-static/argon ]; then
+	uci -q set luci.themes.Argon='/luci-static/argon'
+	uci -q set luci.main.mediaurlbase='/luci-static/argon'
+	uci -q commit luci
+fi
+
+# On the very first boot the data partition can already be auto-mounted at /mnt/mmcblk0p7 before
+# 99-clx-s20p-defaults added the /mnt/data entry: move it to where the entry says.
+if grep -q '^/dev/mmcblk0p7 /mnt/mmcblk0p7 ' /proc/mounts; then
+	umount /mnt/mmcblk0p7 && rmdir /mnt/mmcblk0p7 && block mount
+fi
+
+exit 0

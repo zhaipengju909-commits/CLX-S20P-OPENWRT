@@ -15,6 +15,11 @@ uci -q commit firewall
 #    also points the package feeds at a third-party mirror).
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q delete system.ntp.server
+uci -q add_list system.ntp.server='ntp.tencent.com'
+uci -q add_list system.ntp.server='ntp1.aliyun.com'
+uci -q add_list system.ntp.server='ntp.ntsc.ac.cn'
+uci -q add_list system.ntp.server='cn.ntp.org.cn'
 uci -q commit system
 
 # 3) Safe Wi-Fi default: the closed-source driver may create enabled radios with a known SSID and no password.

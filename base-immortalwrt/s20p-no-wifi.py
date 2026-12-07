@@ -22,6 +22,7 @@ start = s20m.find("  DEVICE_PACKAGES +=")
 if start < 0 or "-kmod-mt_wifi" not in s20m or "DEVICE_PACKAGES" in s20p:
     sys.exit("s20p-no-wifi: the base definitions changed, check by hand")
 removal = s20m[start:s20m.rindex("endef")]
-new = s20p[:s20p.rindex("endef")] + removal + "endef"
+# default-settings-chn points the apk feeds at a third-party mirror
+new = s20p[:s20p.rindex("endef")] + removal + "  DEVICE_PACKAGES += -default-settings-chn" + chr(10) + "endef"
 open(PATH, "w", encoding="utf-8").write(text.replace(s20p, new))
 print(new)
