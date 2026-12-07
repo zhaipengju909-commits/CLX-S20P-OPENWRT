@@ -283,7 +283,7 @@ jobs:
           grep -E 'DEVICE_clx_s20p|^CONFIG_PACKAGE_luci=|^CONFIG_TARGET_(mediatek|BOARD)|mediatek_hnat|kmod-mt_wifi' .config || true
           fail=0
           chk() { grep -q "$1" .config || { echo "CHECK FAILED: $1"; fail=1; }; }
-          chk '^CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y'
+          chk '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_clx_s20p=y'
           chk '^CONFIG_PACKAGE_luci=y'
           chk '^CONFIG_PACKAGE_conntrack=y'
           chk '^CONFIG_KERNEL_MEMCG=y'
