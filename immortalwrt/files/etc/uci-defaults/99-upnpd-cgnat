@@ -1,0 +1,17 @@
+#!/bin/sh
+# Official miniupnpd init script ignores the UCI option
+# ext_allow_private_ipv4. With a CGNAT WAN (100.64.0.0/10) miniupnpd
+# then logs "Port forwarding is impossible" and rejects every
+# AddPortMapping / NAT-PMP request. Patch it once at first boot.
+INIT=/etc/init.d/miniupnpd
+[ -x "$INIT" ] || exit 0
+grep -q 'ext_allow_private_ipv4=yes' "$INIT" && exit 0
+cp "$INIT" "${INIT}.bak-natfix" 2>/dev/null || true
+awk '{
+  print
+  if ($0 ~ /config_get ipv6_disable config ipv6_disable/) print "\tconfig_get_bool allow_private_ipv4 config ext_allow_private_ipv4 0"
+  if ($0 ~ /upnpd_write_bool ipv6_disable/) print "\t[ \"$allow_private_ipv4\" -eq 0 ] || echo \"ext_allow_private_ipv4=yes\""
+}' "$INIT" > "${INIT}.new" && mv "${INIT}.new" "$INIT" && chmod +x "$INIT"
+uci set upnpd.config.ext_allow_private_ipv4='1'
+uci commit upnpd
+/etc/init.d/miniupnpd restart >/dev/null 2>&1 || true

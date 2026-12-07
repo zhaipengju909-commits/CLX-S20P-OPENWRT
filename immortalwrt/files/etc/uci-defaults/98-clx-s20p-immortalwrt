@@ -1,0 +1,30 @@
+#!/bin/sh
+# CLX S20P, ImmortalWrt base: first-boot defaults that only make sense on this base. Runs once.
+# (99-clx-s20p-defaults, shared with the official-OpenWrt build, runs after this one.)
+
+# 1) Hardware NAT on this base is MediaTek hnat (Network -> Turbo ACC Center, engine "mediatek_hnat").
+#    Do NOT also switch on the nftables flow offloading: two engines on the same connections is exactly what the
+#    other build had. Full-cone NAT stays on for IPv4 (ImmortalWrt's firewall4 knows the option), off for IPv6.
+uci -q set firewall.@defaults[0].flow_offloading='0'
+uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+uci -q set firewall.@defaults[0].fullcone='1'
+uci -q set firewall.@defaults[0].fullcone6='0'
+uci -q commit firewall
+
+# 2) Time zone and NTP servers for China (the default-settings-chn package is not installed on purpose, because it
+#    also points the package feeds at a third-party mirror).
+uci -q set system.@system[0].timezone='CST-8'
+uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q commit system
+
+# 3) Safe Wi-Fi default: the closed-source driver may create enabled radios with a known SSID and no password.
+#    Switch every radio and every interface off; the user turns them on after setting a password.
+#    (If /etc/config/wireless does not exist yet at this point, there is nothing to do.)
+if [ -f /etc/config/wireless ]; then
+	for s in $(uci -q show wireless | grep -E '^wireless\.[^.=]+=wifi-(device|iface)$' | cut -d. -f2 | cut -d= -f1); do
+		uci -q set "wireless.$s.disabled=1"
+	done
+	uci -q commit wireless
+fi
+
+exit 0

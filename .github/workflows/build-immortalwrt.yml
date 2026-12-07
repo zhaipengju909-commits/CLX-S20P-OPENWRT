@@ -1,0 +1,447 @@
+name: Build CLX S20P (ImmortalWrt base)
+
+# Same plugins, defaults and first-boot scripts as build.yml, but on a different base system:
+#   chasey-dev/immortalwrt-mt798x-rebase, branch 25.12 (ImmortalWrt + MediaTek SDK: mt_wifi Wi-Fi, hnat hardware NAT).
+# That is the upstream that LucxXxifer/clx-s20p-firmware builds on. The board definition (clx_s20p) is already in that tree.
+# build.yml (official OpenWrt base) is left untouched.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Commit (or branch) of chasey-dev/immortalwrt-mt798x-rebase to build"
+        required: true
+        default: "9f397975c7b47ce6986a6e39529d2f72fd5c729d"
+      config_only:
+        description: "Stop after .config checks (fast test, no firmware)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      BASE_REPO: chasey-dev/immortalwrt-mt798x-rebase
+      BASE_BRANCH: "25.12"
+      UPSTREAM_REF: ${{ inputs.upstream_ref }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout this repository (plugin list, defaults, config fragments)
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint bc binutils bison build-essential \
+            ccache clang cmake cpio curl device-tree-compiler dos2unix fastjar flex g++ \
+            fakeroot file gawk gcc-multilib gettext git gperf help2man intltool jq libelf-dev libfuse-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+            libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev lld llvm \
+            meson nano ninja-build p7zip-full patch pkgconf python3 python3-pip \
+            python3-ply python3-setuptools python3-venv qemu-utils rsync squashfs-tools \
+            subversion swig texinfo time u-boot-tools unzip wget xsltproc zlib1g-dev zstd
+
+      - name: Fetch the base system (chasey-dev/immortalwrt-mt798x-rebase)
+        run: |
+          set -euo pipefail
+          mkdir immortalwrt && cd immortalwrt
+          git init -q
+          git remote add origin "https://github.com/$BASE_REPO.git"
+          git fetch -q --depth 1 origin "$UPSTREAM_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %ad %s' | tee ../upstream-commit.txt
+          # The S20P must already be defined in this tree; stop early if it is not.
+          grep -q 'TARGET_DEVICES += clx_s20p' target/linux/mediatek/image/filogic-ext.mk
+          ls target/linux/mediatek/dts-ext | grep clx-s20p
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: immortalwrt/dl
+          key: ${{ runner.os }}-immortalwrt-dl-${{ hashFiles('immortalwrt/feeds.conf.default') }}
+          restore-keys: |
+            ${{ runner.os }}-immortalwrt-dl-
+
+      - name: Set default LAN address and root password
+        working-directory: immortalwrt
+        run: |
+          set -euo pipefail
+          # Default LAN address 192.168.2.1 (the base uses 192.168.1.1)
+          sed -i 's/192\.168\.1\.1/192.168.2.1/g' package/base-files/files/bin/config_generate
+          grep -q '192\.168\.2\.1' package/base-files/files/bin/config_generate
+          # Default root password "openwrt" (SHA-512 hash written into the default shadow file)
+          HASH="$(openssl passwd -6 openwrt)"
+          HASH="$HASH" python3 - <<'PY2'
+          import os
+          p = "package/base-files/files/etc/shadow"
+          lines = open(p).read().splitlines()
+          out = []
+          for l in lines:
+              if l.startswith("root:"):
+                  f = l.split(":")
+                  f[1] = os.environ["HASH"]
+                  l = ":".join(f)
+              out.append(l)
+          open(p, "w").write("\n".join(out) + "\n")
+          PY2
+          grep '^root:' package/base-files/files/etc/shadow | cut -c1-20
+          # Build identifier so /etc/s20p-build tells which image is running
+          mkdir -p files/etc
+          printf 'S20P build: b%s / ImmortalWrt base %s / workflow run %s\n' \
+            "$GITHUB_RUN_NUMBER" "$(git rev-parse --short=8 HEAD)" "$GITHUB_RUN_ID" > files/etc/s20p-build
+          cat files/etc/s20p-build
+
+      - name: First-boot defaults and helper files
+        working-directory: immortalwrt
+        run: |
+          set -euo pipefail
+          mkdir -p files/etc/uci-defaults files/usr/sbin files/etc/sysctl.d
+          # Defaults shared with the official-OpenWrt build (data partition p7, UPnP, dropbear on LAN, WAN rules, apk arch)
+          cp "$GITHUB_WORKSPACE/files/etc/uci-defaults/99-clx-s20p-defaults" files/etc/uci-defaults/
+          # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off)
+          cp "$GITHUB_WORKSPACE/immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
+          chmod 755 files/etc/uci-defaults/*
+          cp "$GITHUB_WORKSPACE/files/usr/sbin/podman-setup" files/usr/sbin/
+          chmod 755 files/usr/sbin/podman-setup
+          cp "$GITHUB_WORKSPACE/files/etc/sysctl.d/99-clx-s20p.conf" files/etc/sysctl.d/
+          chmod 644 files/etc/sysctl.d/99-clx-s20p.conf
+          ls -l files/etc/uci-defaults/
+
+      - name: Update and install feeds
+        working-directory: immortalwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add extra plugins (store, quickstart, aurora theme, disk manager, eMMC health)
+        working-directory: immortalwrt
+        run: |
+          set -euo pipefail
+          mkdir -p package/extra && cd package/extra
+          # Every third-party source is pinned to a commit that is known to build (same pins as build.yml).
+          pin() {  # pin <url> <sha> <dir> [sparse paths...]
+            url="$1"; sha="$2"; dir="$3"; shift 3
+            git init -q "$dir"
+            git -C "$dir" remote add origin "$url"
+            if [ "$#" -gt 0 ]; then
+              git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$sha"
+              git -C "$dir" sparse-checkout set --no-cone "$@"
+            else
+              git -C "$dir" fetch -q --depth 1 origin "$sha"
+            fi
+            git -C "$dir" checkout -q FETCH_HEAD
+          }
+          # iStore store + its helpers
+          pin https://github.com/linkease/istore.git a97ace34f2da358a015b094d326bba2697697f2e _istore
+          cp -r _istore/luci/luci-app-store _istore/luci/luci-lib-taskd _istore/luci/luci-lib-xterm _istore/luci/taskd .
+          rm -rf _istore
+          # iStore's installer: skip the unreliable mirror, go straight to the origin server
+          sed -i 's|^\( *FEEDS_SERVER_MIRRORS=\).*|\1""|' luci-app-store/root/bin/is-opkg
+          [ "$(grep -c '^ *FEEDS_SERVER_MIRRORS=""$' luci-app-store/root/bin/is-opkg)" = 2 ] \
+            || { echo "ERROR: is-opkg mirror patch did not apply (expected 2 lines)"; exit 1; }
+          # Quickstart dashboard (sparse checkout from small-package)
+          pin https://github.com/kenzok8/small-package.git 115c2ad528594ce47e5188e79c797b8222b9b35d _sp /quickstart /luci-app-quickstart
+          cp -r _sp/quickstart _sp/luci-app-quickstart .
+          rm -rf _sp
+          # Mini disk manager
+          pin https://github.com/4IceG/luci-app-mini-diskmanager.git 4b2b7332896063ef888f34da2187c3cc6f366037 _mdm
+          cp -r _mdm/luci-app-mini-diskmanager .
+          rm -rf _mdm
+          # Theme: Aurora (+ config app)
+          pin https://github.com/eamonxg/luci-theme-aurora.git 298dbcc74ddf820923a51285fb0826d429e5d7ca luci-theme-aurora
+          pin https://github.com/eamonxg/luci-app-aurora-config.git a5299ce0144859f47683ec3bc40805bf616f534f luci-app-aurora-config
+          rm -rf luci-theme-aurora/.git luci-app-aurora-config/.git
+          # eMMC health page (adminchenyu/eMMC-Health, GPL-3.0); needs mmc-utils
+          pin https://github.com/adminchenyu/eMMC-Health.git f17cbea85ebcb9071b659ac7bafd2c56a9de7b3c luci-app-emmc-health /Makefile /htdocs /root
+          sed -i 's/ +luci-js-deps//' luci-app-emmc-health/Makefile
+          grep -q 'luci-js-deps' luci-app-emmc-health/Makefile && { echo "ERROR: emmc-health luci-js-deps patch did not apply"; exit 1; }
+          # Drop leftover patch rejects / backups that third-party sources carry
+          find . \( -name '*.rej' -o -name '*.orig' \) -print -delete
+          ls
+          grep -H -E '^PKG_VERSION' luci-app-quickstart/Makefile quickstart/Makefile luci-app-store/Makefile
+          # Hardware NAT page comes from the base itself (package/mtk, luci-app-turboacc-mtk); the Turbo ACC of build.yml is not used here.
+          ls ../mtk/applications | grep -E 'turboacc-mtk|hnat-detect'
+          # Autoreboot page comes from the ImmortalWrt luci feed
+          ls ../../feeds/luci/applications | grep -x luci-app-autoreboot
+
+      - name: Write .config
+        working-directory: immortalwrt
+        run: |
+          cat > .config <<'CFG'
+          # CLX S20P (MT7986A / 2GiB / eMMC) -- ImmortalWrt (chasey-dev mt798x rebase), our plugin list
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_TARGET_ALL_PROFILES=n
+          # initramfs (RAM-boot test image) is kept as a workflow artifact, not published in the release
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_FEED_video=n
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_clx_s20p=y
+
+          # Compiler cache: restored/saved by the workflow around the Build step
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+
+          # LuCI: stock Bootstrap + Aurora theme, Chinese language packs
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl=y
+          CONFIG_PACKAGE_luci-theme-bootstrap=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+
+          # Common apps
+          CONFIG_PACKAGE_luci-app-upnp=y
+          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_luci-i18n-ddns-zh-cn=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+          CONFIG_PACKAGE_luci-app-samba4=y
+          CONFIG_PACKAGE_luci-i18n-samba4-zh-cn=y
+          CONFIG_PACKAGE_samba4-server=y
+          CONFIG_PACKAGE_luci-app-nlbwmon=y
+          CONFIG_PACKAGE_luci-i18n-nlbwmon-zh-cn=y
+          CONFIG_PACKAGE_nlbwmon=y
+          CONFIG_PACKAGE_luci-app-autoreboot=y
+          CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y
+          CONFIG_PACKAGE_luci-app-emmc-health=y
+          CONFIG_PACKAGE_mmc-utils=y
+
+          # Containers: Podman/Docker are NOT built here; the kernel provides memory cgroup and veth
+          CONFIG_KERNEL_MEMCG=y
+          CONFIG_PACKAGE_kmod-veth=y
+
+          # Third-party apps (sources cloned into package/extra)
+          CONFIG_PACKAGE_xz-utils=y
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_PACKAGE_luci-app-quickstart=y
+          CONFIG_PACKAGE_luci-app-mini-diskmanager=y
+          CONFIG_PACKAGE_luci-theme-aurora=y
+          CONFIG_PACKAGE_luci-app-aurora-config=y
+
+          # Storage / M.2 / USB
+          CONFIG_PACKAGE_block-mount=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
+
+          # Handy tools
+          CONFIG_PACKAGE_kmod-tcp-bbr=y
+          CONFIG_PACKAGE_ethtool=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_tcpdump=y
+          CONFIG_PACKAGE_iperf3=y
+          CONFIG_PACKAGE_irqbalance=y
+          CONFIG_PACKAGE_conntrack=y
+          CONFIG_PACKAGE_openssh-sftp-server=y
+          CONFIG_PACKAGE_coreutils-nohup=y
+
+          # Full-cone NAT: the base carries the nftables/firewall4 support itself; only the kernel module is selected here
+          CONFIG_PACKAGE_kmod-nft-fullcone=y
+
+          # Kernel modules that proxy plugins (PassWall2 / OpenClash) and dnsmasq-full need
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-nf-conntrack-netlink=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-netlink-diag=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          CFG
+          # MediaTek SDK Wi-Fi + hnat symbols (device profile, mt_wifi, hnat, turboacc-mtk); taken from Lucx's S20P config
+          cat "$GITHUB_WORKSPACE/immortalwrt/mtk-wifi-hnat.config" >> .config
+          set +e
+          make defconfig > /tmp/defconfig.log 2>&1
+          rc=$?
+          set -e
+          echo "make defconfig exit code: $rc"
+          grep -v -E 'recursive dependency|kbuild|kconfig-language|Kconfig recursive|^$' /tmp/defconfig.log | tail -n 30 || true
+          echo "--- selected key symbols ---"
+          grep -E 'DEVICE_clx_s20p|^CONFIG_PACKAGE_luci=|^CONFIG_TARGET_(mediatek|BOARD)|mediatek_hnat|kmod-mt_wifi' .config || true
+          fail=0
+          chk() { grep -q "$1" .config || { echo "CHECK FAILED: $1"; fail=1; }; }
+          chk '^CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y'
+          chk '^CONFIG_PACKAGE_luci=y'
+          chk '^CONFIG_PACKAGE_conntrack=y'
+          chk '^CONFIG_KERNEL_MEMCG=y'
+          chk '^CONFIG_PACKAGE_kmod-veth=y'
+          chk '^CONFIG_PACKAGE_kmod-mediatek_hnat=y'
+          chk '^CONFIG_PACKAGE_luci-app-turboacc-mtk=y'
+          chk '^CONFIG_PACKAGE_kmod-nft-fullcone=y'
+          [ "$fail" = 0 ] || exit 1
+          # Report leftover patch rejects; do not fail the build yet
+          if find . -name '*.rej' -print -quit | grep -q .; then
+            echo 'PATCH REJECT DETECTED'
+            find . -name '*.rej' | head -20
+          fi
+          # Third-party plugins are best effort: report what was dropped, but do not fail the build
+          for p in luci-app-store luci-app-quickstart luci-app-mini-diskmanager luci-theme-aurora luci-app-aurora-config luci-app-ttyd luci-app-samba4 luci-compat kmod-nft-fullcone openssh-sftp-server kmod-tun kmod-nf-conntrack-netlink kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy coreutils-nohup luci-app-turboacc-mtk luci-app-nlbwmon luci-app-autoreboot luci-app-emmc-health mmc-utils samba4-server conntrack kmod-mt_wifi kmod-mediatek_hnat; do
+            if grep -q "^CONFIG_PACKAGE_$p=y" .config; then echo "plugin ok: $p"; else echo "PLUGIN DROPPED: $p"; fi
+          done
+          for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-upnp-zh-cn luci-i18n-samba4-zh-cn luci-i18n-nlbwmon-zh-cn luci-i18n-autoreboot-zh-cn; do
+            if grep -q "^CONFIG_PACKAGE_$p=y" .config; then echo "langpack ok: $p"; else echo "LANGPACK DROPPED: $p"; fi
+          done
+
+      - name: Download sources
+        if: ${{ !inputs.config_only }}
+        working-directory: immortalwrt
+        run: make download -j8
+
+      - name: Restore compiler cache (ccache)
+        if: ${{ !inputs.config_only }}
+        uses: actions/cache/restore@v4
+        with:
+          path: immortalwrt/.ccache
+          key: ${{ runner.os }}-ccache-immortalwrt-${{ github.run_number }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-immortalwrt-
+
+      - name: Build
+        if: ${{ !inputs.config_only }}
+        working-directory: immortalwrt
+        env:
+          CCACHE_MAXSIZE: 3G
+        run: |
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Compiler cache statistics
+        if: ${{ always() && !cancelled() && !inputs.config_only }}
+        working-directory: immortalwrt
+        run: |
+          CC="$(ls staging_dir/host/bin/ccache 2>/dev/null | head -1)"
+          if [ -n "$CC" ]; then CCACHE_DIR="$PWD/.ccache" "$CC" -s || true; else echo "ccache binary not found (cache not in use)"; fi
+          du -sh .ccache 2>/dev/null || echo "no .ccache directory"
+
+      - name: Save compiler cache (ccache)
+        if: ${{ always() && !cancelled() && !inputs.config_only }}
+        uses: actions/cache/save@v4
+        with:
+          path: immortalwrt/.ccache
+          key: ${{ runner.os }}-ccache-immortalwrt-${{ github.run_number }}
+
+      - name: Verify defaults inside the built rootfs
+        if: ${{ !inputs.config_only }}
+        run: |
+          R="$(ls -d immortalwrt/build_dir/target-*/root-* 2>/dev/null | head -1)"
+          echo "rootfs dir: $R"
+          grep -n '192\.168\.2\.1' "$R/bin/config_generate" | head -3 || echo "VERIFY FAILED: lan ip"
+          grep -q '^root:\$6\$' "$R/etc/shadow" && echo "verify ok: root password hash present" || echo "VERIFY FAILED: root password"
+          grep -q 'fullcone' "$R/usr/share/ucode/fw4.uc" && echo "verify ok: fw4.uc knows fullcone" || echo "VERIFY FAILED: fw4.uc fullcone"
+          grep -aq 'fullcone' "$R"/usr/lib/libnftnl.so* && echo "verify ok: libnftnl has fullcone" || echo "VERIFY FAILED: libnftnl fullcone"
+          ls "$R"/lib/modules/*/nft_fullcone.ko >/dev/null 2>&1 && echo "verify ok: nft_fullcone module in image" || echo "VERIFY FAILED: nft_fullcone module"
+          ls "$R"/lib/modules/*/mtkhnat.ko >/dev/null 2>&1 && echo "verify ok: mtkhnat (hardware NAT) module in image" || echo "VERIFY FAILED: mtkhnat module"
+          [ -x "$R/etc/init.d/turboacc" ] && [ -s "$R/etc/uci-defaults/turboacc" ] && echo "verify ok: luci-app-turboacc-mtk init + defaults in image" || echo "VERIFY FAILED: turboacc-mtk"
+          [ -s "$R/etc/uci-defaults/98-clx-s20p-immortalwrt" ] && [ -s "$R/etc/uci-defaults/99-clx-s20p-defaults" ] && [ -s "$R/etc/uci-defaults/99-upnpd-cgnat" ] && echo "verify ok: first-boot defaults scripts in image" || echo "VERIFY FAILED: first-boot defaults scripts"
+          [ -s "$R/etc/s20p-build" ] && { echo "verify ok: build id file:"; cat "$R/etc/s20p-build"; } || echo "VERIFY FAILED: /etc/s20p-build"
+          [ -z "$(find "$R" -name '*.rej' -o -name '*.orig' 2>/dev/null | head -1)" ] && echo "verify ok: no patch rejects in image" || echo "VERIFY FAILED: patch rejects in image"
+          [ "$(grep -c '^ *FEEDS_SERVER_MIRRORS=""$' "$R/bin/is-opkg" 2>/dev/null)" = 2 ] && echo "verify ok: iStore installer goes straight to the origin server" || echo "VERIFY FAILED: is-opkg mirror patch"
+          [ -s "$R/usr/share/luci/menu.d/luci-app-autoreboot.json" ] && echo "verify ok: luci-app-autoreboot in image" || echo "VERIFY FAILED: luci-app-autoreboot"
+          [ -s "$R/usr/share/luci/menu.d/luci-app-nlbwmon.json" ] && echo "verify ok: luci-app-nlbwmon in image" || echo "VERIFY FAILED: nlbwmon"
+          [ -s "$R/usr/share/luci/menu.d/luci-app-emmc-health.json" ] && echo "verify ok: luci-app-emmc-health in image" || echo "VERIFY FAILED: emmc-health"
+          [ -x "$R/usr/sbin/podman-setup" ] && sh -n "$R/usr/sbin/podman-setup" && echo "verify ok: podman-setup in image" || echo "VERIFY FAILED: podman-setup"
+          grep -q 'rmem_max=524288' "$R/etc/sysctl.d/99-clx-s20p.conf" 2>/dev/null && echo "verify ok: sysctl netlink buffer cap in image" || echo "VERIFY FAILED: sysctl rmem_max file"
+          [ -x "$R/usr/sbin/smbd" ] && echo "verify ok: samba (smbd) in image" || echo "VERIFY FAILED: smbd"
+          ls "$R"/lib/modules/*/mt_wifi.ko >/dev/null 2>&1 && echo "verify ok: mt_wifi module in image" || echo "VERIFY FAILED: mt_wifi module"
+          KC="$(ls immortalwrt/build_dir/target-*/linux-mediatek_filogic/linux-*/.config 2>/dev/null | head -1)"
+          grep -q '^CONFIG_MEMCG=y' "$KC" && echo "verify ok: kernel has CONFIG_MEMCG" || echo "VERIFY FAILED: kernel CONFIG_MEMCG"
+          grep -E "flow_offloading|fullcone" "$R/etc/config/firewall" | tr -s '\t ' ' ' | head -6 || true
+
+      - name: Collect artifacts
+        if: ${{ !inputs.config_only }}
+        run: |
+          set -euo pipefail
+          BUILD="b${{ github.run_number }}"
+          UP="$(git -C immortalwrt rev-parse --short=8 HEAD)"
+          DATE="$(date -u +%Y%m%d)"
+          NAME="CLX-S20P-ImmortalWrt-25.12-${BUILD}-${DATE}-${UP}"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "UP=$UP" >> "$GITHUB_ENV"
+          mkdir -p out
+          T=immortalwrt/bin/targets/mediatek/filogic
+          ls "$T"
+          cp "$T"/*clx_s20p*sysupgrade.bin "out/${NAME}-sysupgrade.bin"
+          cp "$T"/*clx_s20p*.manifest "out/${NAME}.manifest"
+          cp upstream-commit.txt out/
+          cp immortalwrt/.config "out/${NAME}.config"
+          tar -C "$T" -I 'zstd -T0 -10' -cf "out/${NAME}-packages.tar.zst" packages
+          (cd out && sha256sum "${NAME}-sysupgrade.bin" > "${NAME}.sha256")
+          mkdir -p ram
+          if ls "$T"/*clx_s20p*initramfs-kernel.bin >/dev/null 2>&1; then
+            cp "$T"/*clx_s20p*initramfs-kernel.bin "ram/${NAME}-initramfs-kernel.bin"
+            (cd ram && sha256sum "${NAME}-initramfs-kernel.bin" > "${NAME}-initramfs.sha256")
+          else
+            echo "no initramfs image produced for this device" | tee ram/NO-INITRAMFS.txt
+          fi
+          ls -lh out ram
+          cat "out/${NAME}.sha256"
+
+      - name: Upload initramfs test image (workflow artifact)
+        if: ${{ !inputs.config_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: initramfs-${{ env.NAME }}
+          path: ram/*
+          retention-days: 14
+
+      - name: Upload release payload (workflow artifact, survives a failed publish)
+        if: ${{ !inputs.config_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.NAME }}
+          path: out/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish release (prerelease)
+        if: ${{ !inputs.config_only }}
+        run: |
+          TAG="$NAME"
+          cat > notes.md <<NOTES
+          ## CLX S20P - ImmortalWrt base (experimental)
+
+          **Which base this is / 这一版基于什么**
+
+          - Base system / 底座: ImmortalWrt with the MediaTek SDK, from https://github.com/chasey-dev/immortalwrt-mt798x-rebase , branch 25.12, commit $(cut -d' ' -f1 upstream-commit.txt) (full line in upstream-commit.txt)
+          - ImmortalWrt: https://github.com/immortalwrt/immortalwrt , OpenWrt: https://github.com/openwrt/openwrt
+          - The S20P board definition, closed-source MediaTek Wi-Fi (mt_wifi) and hardware NAT (hnat) settings were taken from the work of https://github.com/LucxXxifer/clx-s20p-firmware (GPL-3.0), which builds on the same base / S20P 机型定义、联发科闭源 Wi-Fi 和硬件 NAT 配置参考了 LucxXxifer/clx-s20p-firmware，它用的是同一个底座
+          - Plugins, first-boot defaults, LAN address 192.168.2.1 and the password policy are this repository's own (same as the official-OpenWrt build) / 插件、首次开机默认设置、LAN 地址 192.168.2.1 和密码设置是本仓库自己的（和官方 OpenWrt 那版相同）
+          - Why this exists: the official-OpenWrt build uses the mainline Ethernet driver and nftables hardware flow offloading; this build uses the MediaTek SDK driver and hnat instead / 为什么有这一版：官方 OpenWrt 那版用主线以太网驱动和 nftables 硬件流量卸载，这一版改用联发科 SDK 驱动和 hnat
+
+          **Status / 状态: NOT verified on hardware yet / 尚未在硬件上验证.** This image was only built by CI; booting, PPPoE, hnat, full-cone NAT and Wi-Fi are untested. Flashing may leave the device unusable. Use at your own risk, only if you can recover the device (U-Boot / serial). No warranty. / 这个镜像只是 CI 构建出来的，启动、PPPoE、hnat、全锥 NAT、Wi-Fi 都还没测过。刷机可能导致设备无法启动，风险自负，请先备份并确认有恢复手段（U-Boot / 串口）。不提供任何担保。
+
+          - Build / 构建号: $BUILD ($NAME)
+          - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
+          - Board name / 机型标识: clx,s20p
+          - Extra packages / 额外插件: iStore store, quickstart, aurora theme, mini-diskmanager, ttyd, samba4, luci-compat, openssh-sftp-server, nlbwmon, autoreboot, emmc-health, conntrack; kernel modules kmod-tun / kmod-nf-conntrack-netlink / kmod-inet-diag / kmod-netlink-diag / kmod-nft-tproxy / kmod-veth and coreutils-nohup are in the image. Unlike the official build NOT every kernel module is built as a package (CONFIG_ALL_KMODS is off on this base for now) / 和官方那版不同，这一版暂时没有把所有内核模块都编成包
+          - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
+          - Wi-Fi: the closed-source driver is included; the first-boot script tries to switch all radios/interfaces off so there is no open Wi-Fi by default. Whether that worked on a real device is not verified / 内置闭源 Wi-Fi 驱动；首次开机脚本会把所有无线设备和接口关掉，避免默认出现无密码 Wi-Fi。在真机上有没有生效还没验证
+          - Time zone Asia/Shanghai is set; the package feeds are NOT redirected to a third-party mirror / 已设置时区；软件源没有被改到第三方镜像
+          - Flash with sysupgrade WITHOUT keeping settings / 刷机时不要勾选"保留配置"
+          - Not affiliated with ImmortalWrt, OpenWrt, CLX, Super Gateway or any plugin author. Not an official release.
+          NOTES
+          sed -i 's/^          //' notes.md
+          ok=0
+          for i in 1 2 3; do
+            if gh release create "$TAG" out/* --target "${{ github.sha }}" --prerelease \
+                 --title "CLX S20P ImmortalWrt 25.12 $BUILD (experimental, not verified on hardware)" \
+                 --notes-file notes.md; then ok=1; break; fi
+            echo "release create failed (attempt $i/3); retrying in 30 s"; sleep 30
+          done
+          [ "$ok" = 1 ] || { echo "RELEASE NOT PUBLISHED: the firmware is in the workflow artifact firmware-$NAME"; exit 1; }
