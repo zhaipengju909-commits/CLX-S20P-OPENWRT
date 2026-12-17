@@ -11,7 +11,7 @@ on:
       upstream_ref:
         description: "Commit (or branch) of chasey-dev/immortalwrt-mt798x-rebase to build"
         required: true
-        default: "9f397975c7b47ce6986a6e39529d2f72fd5c729d"
+        default: "6b6cb49719cc3ec228ee373fe767ddf48c525a70"
       config_only:
         description: "Stop after .config checks (fast test, no firmware)"
         type: boolean
@@ -108,10 +108,10 @@ jobs:
         working-directory: immortalwrt
         run: |
           set -euo pipefail
-          mkdir -p files/etc/uci-defaults files/usr/sbin files/etc/sysctl.d
+          mkdir -p files/etc/uci-defaults files/usr/sbin files/etc/sysctl.d files/etc/hotplug.d/net
           # Defaults shared with the official-OpenWrt build (data partition p7, UPnP, dropbear on LAN, WAN rules, apk arch)
           cp "$GITHUB_WORKSPACE/files/etc/uci-defaults/99-clx-s20p-defaults" files/etc/uci-defaults/
-          # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off)
+          # Defaults that only make sense on this base (hnat instead of nft flow offloading, time zone, Wi-Fi off, BBR/DNS/LuCI)
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/98-clx-s20p-immortalwrt" files/etc/uci-defaults/
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/99-upnpd-cgnat" files/etc/uci-defaults/
           cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/uci-defaults/zz-clx-s20p-final" files/etc/uci-defaults/
@@ -119,8 +119,16 @@ jobs:
           cp "$GITHUB_WORKSPACE/files/usr/sbin/podman-setup" files/usr/sbin/
           chmod 755 files/usr/sbin/podman-setup
           cp "$GITHUB_WORKSPACE/files/etc/sysctl.d/99-clx-s20p.conf" files/etc/sysctl.d/
-          chmod 644 files/etc/sysctl.d/99-clx-s20p.conf
-          ls -l files/etc/uci-defaults/
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/sysctl.d/99-clx-s20p-netopt.conf" files/etc/sysctl.d/
+          chmod 644 files/etc/sysctl.d/*.conf
+          # Driver-layer RFS + NAPI/GRO coalescing + PPPoE txqueuelen, plus dnsmasq stale-cache
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/hotplug.d/net/99-s20p-netopt" files/etc/hotplug.d/net/
+          chmod 644 files/etc/hotplug.d/net/99-s20p-netopt
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/rc.local" files/etc/rc.local
+          chmod 755 files/etc/rc.local
+          cp "$GITHUB_WORKSPACE/base-immortalwrt/files/etc/dnsmasq.conf" files/etc/dnsmasq.conf
+          chmod 644 files/etc/dnsmasq.conf
+          ls -l files/etc/uci-defaults/ files/etc/sysctl.d/ files/etc/hotplug.d/net/
 
       - name: Update and install feeds
         working-directory: immortalwrt
@@ -128,7 +136,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Add extra plugins (store, quickstart, aurora theme, disk manager, eMMC health)
+      - name: Add extra plugins (store, quickstart, KWRT overview, disk manager, eMMC health)
         working-directory: immortalwrt
         run: |
           set -euo pipefail
@@ -162,10 +170,13 @@ jobs:
           pin https://github.com/4IceG/luci-app-mini-diskmanager.git 4b2b7332896063ef888f34da2187c3cc6f366037 _mdm
           cp -r _mdm/luci-app-mini-diskmanager .
           rm -rf _mdm
-          # Theme: Aurora (+ config app)
-          pin https://github.com/eamonxg/luci-theme-aurora.git 298dbcc74ddf820923a51285fb0826d429e5d7ca luci-theme-aurora
-          pin https://github.com/eamonxg/luci-app-aurora-config.git a5299ce0144859f47683ec3bc40805bf616f534f luci-app-aurora-config
-          rm -rf luci-theme-aurora/.git luci-app-aurora-config/.git
+          # KWRT enhanced overview panel (replaces stock feeds/luci/modules/luci-mod-status)
+          pin https://github.com/kiddin9/op-packages.git 8ad98ca6e820b3faab4a1ea37e5bef7dfc4ca8b5 _kwrt /luci-mod-status
+          rm -rf ../../feeds/luci/modules/luci-mod-status
+          cp -r _kwrt/luci-mod-status ../../feeds/luci/modules/luci-mod-status
+          rm -rf _kwrt
+          [ -s ../../feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/08_stats.js ] \
+            || { echo "ERROR: KWRT luci-mod-status overview (08_stats.js) missing"; exit 1; }
           # eMMC health page (adminchenyu/eMMC-Health, GPL-3.0); needs mmc-utils
           pin https://github.com/adminchenyu/eMMC-Health.git f17cbea85ebcb9071b659ac7bafd2c56a9de7b3c luci-app-emmc-health /Makefile /htdocs /root
           sed -i 's/ +luci-js-deps//' luci-app-emmc-health/Makefile
@@ -228,12 +239,16 @@ jobs:
           CONFIG_FEED_video=n
           CONFIG_TARGET_mediatek_filogic_DEVICE_clx_s20p=y
 
-          # Compiler cache: restored/saved by the workflow around the Build step
+          # Compiler cache + ARMv8 Cortex-A53 CRC/Crypto instruction tuning
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
+          CONFIG_TARGET_OPTIONS=y
+          CONFIG_TARGET_OPTIMIZATION="-Os -pipe -mcpu=cortex-a53+crc+crypto"
 
-          # LuCI: stock Bootstrap + Aurora theme, Chinese language packs
+          # LuCI: Argon (default) + Bootstrap (fallback), KWRT enhanced status overview, Chinese language packs
           CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-mod-status=y
+          CONFIG_PACKAGE_ucode-mod-socket=y
           CONFIG_PACKAGE_default-settings=y
           CONFIG_PACKAGE_luci-ssl=y
           CONFIG_PACKAGE_luci-theme-bootstrap=y
@@ -326,8 +341,6 @@ jobs:
           CONFIG_PACKAGE_luci-app-store=y
           CONFIG_PACKAGE_luci-app-quickstart=y
           CONFIG_PACKAGE_luci-app-mini-diskmanager=y
-          CONFIG_PACKAGE_luci-theme-aurora=y
-          CONFIG_PACKAGE_luci-app-aurora-config=y
 
           # Storage / M.2 NVMe / eMMC / USB
           CONFIG_PACKAGE_kmod-nvme=y
@@ -385,8 +398,11 @@ jobs:
           chk '^CONFIG_PACKAGE_kmod-nft-fullcone=y'
           chk '^CONFIG_PACKAGE_kmod-nvme=y'
           if grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|kmod-conninfra|kmod-warp|wpad-openssl|luci-app-mtwifi-cfg)=y' .config; then echo "CHECK FAILED: Wi-Fi packages still selected"; fail=1; fi
+          chk '^CONFIG_PACKAGE_luci-mod-status=y'
+          chk '^CONFIG_PACKAGE_ucode-mod-socket=y'
           for p in default-settings luci-app-passwall2 luci-i18n-passwall2-zh-cn xray-core sing-box chinadns-ng geoview v2ray-geoip v2ray-geosite tcping v2ray-plugin simple-obfs-client shadowsocks-rust-sslocal shadowsocks-rust-ssserver shadowsocksr-libev-ssr-local shadowsocksr-libev-ssr-redir shadowsocksr-libev-ssr-server uugamebooster luci-app-uugamebooster luci-i18n-uugamebooster-zh-cn aria2 ariang luci-app-aria2 luci-i18n-aria2-zh-cn aria2-entry-deps fastnet luci-app-fastnet luci-i18n-fastnet-zh-cn linkease linkease-runtime-transition luci-app-linkease luci-i18n-linkease-zh-cn luci-app-systools luci-i18n-systools-zh-cn speedtestcli app-meta-aria2 app-meta-fastnet app-meta-linkease app-meta-systools app-meta-uugamebooster podman unzip zoneinfo-core zoneinfo-simple luci-theme-argon; do chk "^CONFIG_PACKAGE_$p=y"; done
           if grep -q '^CONFIG_PACKAGE_default-settings-chn=y' .config; then echo 'CHECK FAILED: default-settings-chn (third-party package mirror) still selected'; fail=1; fi
+          if grep -E '^CONFIG_PACKAGE_luci-(theme|app)-aurora' .config; then echo 'CHECK FAILED: Aurora theme still selected'; fail=1; fi
           [ "$fail" = 0 ] || exit 1
           # Report leftover patch rejects; do not fail the build yet
           if find . -name '*.rej' -print -quit | grep -q .; then
@@ -394,7 +410,7 @@ jobs:
             find . -name '*.rej' | head -20
           fi
           # Third-party plugins are best effort: report what was dropped, but do not fail the build
-          for p in luci-app-store luci-app-quickstart luci-app-mini-diskmanager luci-theme-aurora luci-app-aurora-config luci-app-ttyd luci-app-samba4 luci-compat kmod-nft-fullcone openssh-sftp-server kmod-tun kmod-nf-conntrack-netlink kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy coreutils-nohup luci-app-turboacc-mtk luci-app-nlbwmon luci-app-autoreboot luci-app-emmc-health mmc-utils samba4-server conntrack kmod-mediatek_hnat kmod-nvme kmod-fs-ext4 kmod-fs-f2fs kmod-fs-vfat kmod-usb3 kmod-mmc e2fsprogs automount; do
+          for p in luci-app-store luci-app-quickstart luci-app-mini-diskmanager luci-mod-status ucode-mod-socket luci-app-ttyd luci-app-samba4 luci-compat kmod-nft-fullcone openssh-sftp-server kmod-tun kmod-nf-conntrack-netlink kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy coreutils-nohup luci-app-turboacc-mtk luci-app-nlbwmon luci-app-autoreboot luci-app-emmc-health mmc-utils samba4-server conntrack kmod-mediatek_hnat kmod-nvme kmod-fs-ext4 kmod-fs-f2fs kmod-fs-vfat kmod-usb3 kmod-mmc e2fsprogs automount; do
             if grep -q "^CONFIG_PACKAGE_$p=y" .config; then echo "plugin ok: $p"; else echo "PLUGIN DROPPED: $p"; fi
           done
           for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-i18n-upnp-zh-cn luci-i18n-samba4-zh-cn luci-i18n-nlbwmon-zh-cn luci-i18n-autoreboot-zh-cn; do
@@ -468,6 +484,11 @@ jobs:
           [ -s "$R/usr/share/luci/menu.d/luci-app-emmc-health.json" ] && echo "verify ok: luci-app-emmc-health in image" || echo "VERIFY FAILED: emmc-health"
           [ -x "$R/usr/sbin/podman-setup" ] && sh -n "$R/usr/sbin/podman-setup" && echo "verify ok: podman-setup in image" || echo "VERIFY FAILED: podman-setup"
           grep -q 'rmem_max=524288' "$R/etc/sysctl.d/99-clx-s20p.conf" 2>/dev/null && echo "verify ok: sysctl netlink buffer cap in image" || echo "VERIFY FAILED: sysctl rmem_max file"
+          grep -q 'rmem_max=8388608' "$R/etc/sysctl.d/99-clx-s20p-netopt.conf" 2>/dev/null && grep -q 'rps_sock_flow_entries=32768' "$R/etc/sysctl.d/99-clx-s20p-netopt.conf" 2>/dev/null && echo "verify ok: network stack sysctl tuning in image" || echo "VERIFY FAILED: 99-clx-s20p-netopt.conf"
+          [ -s "$R/etc/hotplug.d/net/99-s20p-netopt" ] && grep -q 'gro_flush_timeout' "$R/etc/hotplug.d/net/99-s20p-netopt" && echo "verify ok: driver RFS/NAPI/GRO/PPP tuning hotplug in image" || echo "VERIFY FAILED: 99-s20p-netopt"
+          grep -q 'use-stale-cache=3600' "$R/etc/dnsmasq.conf" 2>/dev/null && echo "verify ok: dnsmasq use-stale-cache in image" || echo "VERIFY FAILED: dnsmasq.conf"
+          [ -s "$R/www/luci-static/resources/view/status/include/08_stats.js" ] && echo "verify ok: KWRT enhanced status overview (08_stats.js) in image" || { echo "VERIFY FAILED: KWRT overview panel missing"; echo 'PLUGINS_MISSING=1' >> "$GITHUB_ENV"; }
+          if [ -d "$R/www/luci-static/aurora" ]; then echo "VERIFY FAILED: Aurora theme still in image"; else echo "verify ok: Aurora theme removed"; fi
           [ -x "$R/usr/sbin/smbd" ] && echo "verify ok: samba (smbd) in image" || echo "VERIFY FAILED: smbd"
           ls "$R"/lib/modules/*/nvme.ko >/dev/null 2>&1 && echo "verify ok: nvme module in image" || { echo "VERIFY FAILED: nvme module"; exit 1; }
           if ls "$R"/lib/modules/*/mt_wifi.ko >/dev/null 2>&1 || [ -x "$R/usr/sbin/hostapd" ]; then echo "VERIFY FAILED: Wi-Fi still in image"; exit 1; else echo "verify ok: no Wi-Fi driver or access-point daemon in image"; fi
@@ -551,8 +572,8 @@ jobs:
           - Build / 构建号: $BUILD ($NAME)
           - Management address / 管理地址: http://192.168.2.1 , root / openwrt (change it right after first login / 登录后请立即修改)
           - Board name / 机型标识: clx,s20p
-          - Extra packages / 额外插件: PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools (includes the official Ookla speedtest CLI, subject to Ookla's licence), Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Aurora and Bootstrap are also included). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号. The WAN firewall rules that FastNet (tcp 3200) and LinkEase (tcp 8897) add are switched off / 易有云和 FastNet 自带的外网放行规则默认关闭
-          - Hardware acceleration / 硬件加速: MediaTek hnat, controlled in Network → Turbo ACC Center (luci-app-turboacc-mtk). The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat，在"网络 → Turbo ACC Center"里控制；首次开机脚本把 nftables 流量卸载关掉，避免两套加速同时处理同一批连接；IPv4 全锥 NAT 开，IPv6 全锥关
+          - Extra packages / 额外插件: KWRT enhanced status overview panel (`luci-mod-status` with live traffic sparklines, CPU/temperature and port status), PassWall2 (with xray-core, sing-box and other cores), UU game booster, aria2 + AriaNg, FastNet, LinkEase, system tools (includes the official Ookla speedtest CLI, subject to Ookla's licence), Podman, iStore store, quickstart, mini-diskmanager, ttyd, samba4, nlbwmon, autoreboot, emmc-health, DDNS; NVMe, ext4/f2fs/vfat and USB storage. Default theme Argon (Bootstrap kept as fallback; Aurora removed). Proxy and booster services are not configured / 代理和加速插件只是装好，没有任何节点和账号. The WAN firewall rules that FastNet (tcp 3200) and LinkEase (tcp 8897) add are switched off / 易有云和 FastNet 自带的外网放行规则默认关闭
+          - Hardware acceleration & kernel/driver tuning / 硬件加速与底层优化: MediaTek hnat + TCP BBR + ARMv8 `-mcpu=cortex-a53+crc+crypto` userland optimization; 8 MiB socket buffers, RFS (`32768`), NAPI/GRO coalescing (`20us`), PPPoE `txqueuelen=1000`, `dnsmasq` parallel upstream + `use-stale-cache=3600`, `uhttpd/rpcd` concurrency tuning, and relaxed Go GC (`GOGC=200`, `GOMEMLIMIT=512MiB`) for PassWall2. The nftables flow offloading is switched OFF by the first-boot script so the two engines do not work on the same connections. Full-cone NAT (IPv4) is on, IPv6 full-cone off / 联发科 hnat + TCP BBR + ARMv8 硬件指令集优化；内置 8MB Socket 缓冲、RFS、NAPI/GRO 合并、PPPoE 队列与 DNS 缓存/并发调优；首次开机脚本关闭 nftables 流量卸载避免冲突；IPv4 全锥 NAT 开，IPv6 全锥关
           - NO Wi-Fi: this build contains no Wi-Fi driver; use it only as a wired router (with separate access points) / 本版不带 Wi-Fi：固件里没有无线驱动，只适合当有线路由器用（无线交给单独的 AP）
           - Time zone Asia/Shanghai and Chinese NTP servers are set; default-settings-chn is removed so the package feeds stay on downloads.immortalwrt.org / 已设置时区和国内对时服务器；去掉了会把软件源改到第三方镜像的 default-settings-chn
           - Flash with sysupgrade WITHOUT keeping settings / 刷机时不要勾选"保留配置"

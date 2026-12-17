@@ -1,0 +1,15 @@
+#!/bin/sh
+# CLX-S20P driver-layer tuning: RFS + NAPI/GRO coalescing (20us) + PPPoE txqueuelen
+[ "$ACTION" = "add" ] || [ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	eth0|eth1)
+		for q in /sys/class/net/"$INTERFACE"/queues/rx-*; do
+			[ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null
+		done
+		[ -f "/sys/class/net/$INTERFACE/napi_defer_hard_irqs" ] && echo 2 > "/sys/class/net/$INTERFACE/napi_defer_hard_irqs" 2>/dev/null
+		[ -f "/sys/class/net/$INTERFACE/gro_flush_timeout" ] && echo 20000 > "/sys/class/net/$INTERFACE/gro_flush_timeout" 2>/dev/null
+		;;
+	pppoe-wan)
+		ip link set dev pppoe-wan txqueuelen 1000 2>/dev/null
+		;;
+esac

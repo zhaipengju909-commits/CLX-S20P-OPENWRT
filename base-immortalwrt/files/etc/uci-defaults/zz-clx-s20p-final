@@ -20,4 +20,15 @@ for r in fastnet linkease; do
 done
 uci -q commit firewall
 
+# Ensure Turbo ACC uses TCP BBR (runs after uci-defaults/turboacc so default 'cubic' cannot overwrite it)
+if uci -q get turboacc.config >/dev/null; then
+	uci -q set turboacc.config.tcpcca='bbr'
+	uci -q commit turboacc
+fi
+
+# Give PassWall2's Go proxy cores (sing-box / xray) relaxed GC on this 2GiB router to cut tail-latency jitter
+if [ -f /etc/init.d/passwall2 ] && ! grep -q 'GOMEMLIMIT' /etc/init.d/passwall2; then
+	sed -i '2a export GOGC=200\nexport GOMEMLIMIT=512MiB' /etc/init.d/passwall2
+fi
+
 exit 0

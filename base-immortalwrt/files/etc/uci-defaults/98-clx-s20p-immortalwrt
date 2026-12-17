@@ -11,10 +11,11 @@ uci -q set firewall.@defaults[0].fullcone='1'
 uci -q set firewall.@defaults[0].fullcone6='0'
 uci -q commit firewall
 
-# 2) Time zone and NTP servers for China (the default-settings-chn package is not installed on purpose, because it
-#    also points the package feeds at a third-party mirror).
+# 2) Time zone, NTP servers and quiet cron logging (the default-settings-chn package is not installed on purpose,
+#    because it also points the package feeds at a third-party mirror).
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].zonename='Asia/Shanghai'
+uci -q set system.@system[0].cronloglevel='9'
 uci -q delete system.ntp.server
 uci -q add_list system.ntp.server='ntp.tencent.com'
 uci -q add_list system.ntp.server='ntp1.aliyun.com'
@@ -22,7 +23,28 @@ uci -q add_list system.ntp.server='ntp.ntsc.ac.cn'
 uci -q add_list system.ntp.server='cn.ntp.org.cn'
 uci -q commit system
 
-# 3) Safe Wi-Fi default: the closed-source driver may create enabled radios with a known SSID and no password.
+# 3) DNS performance & IPv6 RA hygiene:
+#    - parallel upstream queries + larger cache & forward pool (use-stale-cache=3600 lives in /etc/dnsmasq.conf)
+#    - if DHCPv6 is disabled on LAN (pure SLAAC), clear M/O flags so clients do not wait on DHCPv6 timeouts
+uci -q set dhcp.@dnsmasq[0].allservers='1'
+uci -q set dhcp.@dnsmasq[0].dnsforwardmax='1024'
+uci -q set dhcp.@dnsmasq[0].cachesize='8000'
+uci -q set dhcp.@dnsmasq[0].min_cache_ttl='3600'
+if [ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ]; then
+	uci -q delete dhcp.lan.ra_flags
+	uci -q add_list dhcp.lan.ra_flags='none'
+	uci -q set dhcp.lan.ra_mininterval='60'
+	uci -q set dhcp.lan.ra_maxinterval='180'
+	uci -q set dhcp.lan.ra_lifetime='900'
+fi
+uci -q commit dhcp
+
+# 4) LuCI responsiveness for live-polling overview panels (KWRT luci-mod-status) & large ops
+uci -q set uhttpd.main.max_requests='20'
+uci -q commit uhttpd
+uci -q set rpcd.@rpcd[0].timeout='120' && uci -q commit rpcd || true
+
+# 5) Safe Wi-Fi default: the closed-source driver may create enabled radios with a known SSID and no password.
 #    Switch every radio and every interface off; the user turns them on after setting a password.
 #    (If /etc/config/wireless does not exist yet at this point, there is nothing to do.)
 if [ -f /etc/config/wireless ]; then

@@ -1,0 +1,14 @@
+# Put your custom commands here that should be executed once
+# the system init finished. By default this file does nothing.
+
+# CLX-S20P driver-layer tuning: RFS + NAPI/GRO coalescing (20us) + PPPoE txqueuelen
+for dev in eth0 eth1; do
+	for q in /sys/class/net/$dev/queues/rx-*; do
+		[ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null
+	done
+	[ -f "/sys/class/net/$dev/napi_defer_hard_irqs" ] && echo 2 > "/sys/class/net/$dev/napi_defer_hard_irqs" 2>/dev/null
+	[ -f "/sys/class/net/$dev/gro_flush_timeout" ] && echo 20000 > "/sys/class/net/$dev/gro_flush_timeout" 2>/dev/null
+done
+[ -d /sys/class/net/pppoe-wan ] && ip link set dev pppoe-wan txqueuelen 1000 2>/dev/null
+
+exit 0
