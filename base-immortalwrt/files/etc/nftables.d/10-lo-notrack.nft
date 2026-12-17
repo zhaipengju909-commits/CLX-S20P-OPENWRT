@@ -1,0 +1,9 @@
+chain raw_prerouting {
+	type filter hook prerouting priority raw; policy accept;
+	iifname "lo" notrack
+}
+
+chain raw_output {
+	type filter hook output priority raw; policy accept;
+	oifname "lo" notrack
+}

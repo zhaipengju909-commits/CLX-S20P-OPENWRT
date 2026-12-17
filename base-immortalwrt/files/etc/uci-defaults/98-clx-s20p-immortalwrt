@@ -11,8 +11,12 @@ uci -q set firewall.@defaults[0].fullcone='1'
 uci -q set firewall.@defaults[0].fullcone6='0'
 uci -q commit firewall
 
-# 2) Time zone, NTP servers and quiet cron logging (the default-settings-chn package is not installed on purpose,
-#    because it also points the package feeds at a third-party mirror).
+# 2) Hostname, time zone, NTP servers and quiet cron logging (default-settings-chn is not installed on purpose,
+#    because it also points package feeds at a third-party mirror).
+cur_host="$(uci -q get system.@system[0].hostname || true)"
+if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ] || [ "$cur_host" = "ImmortalWrt" ]; then
+	uci -q set system.@system[0].hostname='CLX-S20P'
+fi
 uci -q set system.@system[0].timezone='CST-8'
 uci -q set system.@system[0].zonename='Asia/Shanghai'
 uci -q set system.@system[0].cronloglevel='9'
@@ -21,15 +25,56 @@ uci -q add_list system.ntp.server='ntp.tencent.com'
 uci -q add_list system.ntp.server='ntp1.aliyun.com'
 uci -q add_list system.ntp.server='ntp.ntsc.ac.cn'
 uci -q add_list system.ntp.server='cn.ntp.org.cn'
+# Remove dead Wi-Fi LED triggers on nowifi builds
+if [ ! -f /etc/wireless/l1profile.dat ]; then
+	uci -q delete system.led_wlan5g || true
+	uci -q delete system.led_wlan2g || true
+fi
 uci -q commit system
 
-# 3) DNS performance & IPv6 RA hygiene:
+# 3) Silence harmless l1profile.dat warning in /sbin/smp.sh on nowifi builds (keeps all wired IRQ/RPS intact)
+if [ ! -f /etc/wireless/l1profile.dat ] && [ -f /sbin/smp.sh ] && ! grep -q 'l1profile.dat ] || return 0' /sbin/smp.sh; then
+	sed -i '/^get_wifi_if_name()/{N;s/{/{\n\t[ -f \/etc\/wireless\/l1profile.dat ] || return 0/;}' /sbin/smp.sh
+fi
+
+# 4) Preconfigure ONT stick management interface (192.168.1.3/24 on eth1 -> access 192.168.1.1 ONT alongside PPPoE)
+if ! uci -q get network.wan_stick >/dev/null; then
+	uci -q set network.wan_stick='interface'
+	uci -q set network.wan_stick.device='eth1'
+	uci -q set network.wan_stick.proto='static'
+	uci -q set network.wan_stick.ipaddr='192.168.1.3/24'
+	uci -q set network.wan_stick.defaultroute='0'
+	uci -q set network.wan_stick.delegate='0'
+	uci -q commit network
+fi
+for z in $(uci -q show firewall | grep "=zone$" | cut -d. -f2 | cut -d= -f1); do
+	if [ "$(uci -q get firewall.$z.name)" = "wan" ]; then
+		uci -q del_list "firewall.$z.network=wan_stick" || true
+		uci -q add_list "firewall.$z.network=wan_stick"
+		uci -q commit firewall
+		break
+	fi
+done
+
+# 5) DNS performance, default 3-upstream CN race, WAN binding hygiene & IPv6 RA hygiene:
 #    - parallel upstream queries + larger cache & forward pool (use-stale-cache=3600 lives in /etc/dnsmasq.conf)
-#    - if DHCPv6 is disabled on LAN (pure SLAAC), clear M/O flags so clients do not wait on DHCPv6 timeouts
+#    - min_cache_ttl=60 avoids locking short-TTL CDNs / proxy FakeIP while use-stale-cache keeps 0ms hits
+#    - exclude WAN interfaces so dnsmasq (and PassWall2's internal dnsmasq) never bind public WAN IPv4/IPv6
+#    - if no custom DNS upstreams are set, pre-populate AliDNS + DNSPod + AliDNS IPv6
 uci -q set dhcp.@dnsmasq[0].allservers='1'
 uci -q set dhcp.@dnsmasq[0].dnsforwardmax='1024'
 uci -q set dhcp.@dnsmasq[0].cachesize='8000'
-uci -q set dhcp.@dnsmasq[0].min_cache_ttl='3600'
+uci -q set dhcp.@dnsmasq[0].min_cache_ttl='60'
+if [ -z "$(uci -q get dhcp.@dnsmasq[0].server)" ]; then
+	uci -q set dhcp.@dnsmasq[0].noresolv='1'
+	uci -q add_list dhcp.@dnsmasq[0].server='223.6.6.6'
+	uci -q add_list dhcp.@dnsmasq[0].server='119.29.29.29'
+	uci -q add_list dhcp.@dnsmasq[0].server='2400:3200::1'
+fi
+for nif in wan wan6 wan_stick; do
+	uci -q del_list dhcp.@dnsmasq[0].notinterface="$nif" || true
+	uci -q add_list dhcp.@dnsmasq[0].notinterface="$nif"
+done
 if [ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ]; then
 	uci -q delete dhcp.lan.ra_flags
 	uci -q add_list dhcp.lan.ra_flags='none'
@@ -39,14 +84,12 @@ if [ "$(uci -q get dhcp.lan.dhcpv6)" = "disabled" ]; then
 fi
 uci -q commit dhcp
 
-# 4) LuCI responsiveness for live-polling overview panels (KWRT luci-mod-status) & large ops
-uci -q set uhttpd.main.max_requests='20'
+# 6) LuCI responsiveness for live-polling overview panels (KWRT luci-mod-status) & large ops
+uci -q set uhttpd.main.max_requests='50'
 uci -q commit uhttpd
 uci -q set rpcd.@rpcd[0].timeout='120' && uci -q commit rpcd || true
 
-# 5) Safe Wi-Fi default: the closed-source driver may create enabled radios with a known SSID and no password.
-#    Switch every radio and every interface off; the user turns them on after setting a password.
-#    (If /etc/config/wireless does not exist yet at this point, there is nothing to do.)
+# 7) Safe Wi-Fi default (no-op on nowifi builds)
 if [ -f /etc/config/wireless ]; then
 	for s in $(uci -q show wireless | grep -E '^wireless\.[^.=]+=wifi-(device|iface)$' | cut -d. -f2 | cut -d= -f1); do
 		uci -q set "wireless.$s.disabled=1"
