@@ -256,7 +256,12 @@ domain:battle.net'
 	uci -q commit passwall2
 fi
 
-# 9) Disable unused/irrelevant boot services on eMMC S20P (keep active user services untouched)
+# 9) Silence harmless syncdial check warning in stock /lib/netifd/proto/ppp.sh when syncdial is not installed
+if [ -f /lib/netifd/proto/ppp.sh ] && grep -q 'uci get syncdial\.config\.enabled' /lib/netifd/proto/ppp.sh; then
+	sed -i 's/\[ "\$(uci get syncdial\.config\.enabled)" -eq "1" \]/[ "$(uci -q get syncdial.config.enabled)" = "1" ]/' /lib/netifd/proto/ppp.sh
+fi
+
+# 10) Disable unused/irrelevant boot services on eMMC S20P (keep active user services untouched)
 for svc in ubihealthd mdadm; do
 	[ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" disable 2>/dev/null || true
 done
